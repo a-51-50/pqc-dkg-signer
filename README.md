@@ -53,6 +53,10 @@ cargo run -- bundle-create --seal .\examples\seal.json --proof .\proof.json `
 
 # 6. Verify the bundle
 cargo run -- bundle-verify --bundle .\bundle.json --trust .\trust.json
+
+# 7. Preview the DKG companion KA publish plan
+cargo run -- bundle-publish --bundle .\bundle.json --trust .\trust.json `
+  --context-graph "cg:evidence" --dry-run
 ```
 
 `verify` and `bundle-verify` exit `0` for PASS and `2` for FAIL. By default a
@@ -82,6 +86,38 @@ The bundle is not a second signature over itself. Its authority comes from the
 DKG seal plus the detached PQC proof; `bundle verify` also checks that its data
 reference and trust snapshot match the signed material. A tampered bundle,
 proof, root or trust snapshot fails verification.
+
+## Publishing the companion KA
+
+`bundle-publish` creates a companion DKG V10 Knowledge Asset through the local
+PQC TLS proxy. It deliberately talks HTTP to the proxy (default
+`http://127.0.0.1:8900`); the proxy owns the hybrid TLS leg and the DKG bearer
+token.
+
+It runs the DKG V10 lifecycle:
+
+```text
+POST /api/knowledge-assets              (create, finalize:false)
+POST /api/knowledge-assets/{name}/wm/write
+POST /api/knowledge-assets/{name}/wm/finalize
+POST /api/knowledge-assets/{name}/swm/share
+POST /api/knowledge-assets/{name}/vm/publish
+```
+
+The bundle is re-verified before any network call. The companion KA contains
+RDF quads for the bundle JSON, bundle hash, data UAL, author, key ID and proof
+profile. Use `--dry-run` to inspect the exact quads and URLs first.
+
+```powershell
+# through the local proxy (the proxy injects DKG_BEARER_TOKEN)
+$env:DKG_PQC_PROXY_CLIENT_TOKEN = "local-client-token"  # optional
+cargo run -- bundle-publish --bundle .\bundle.json --trust .\trust.json `
+  --context-graph "cg:evidence" --proxy http://127.0.0.1:8900
+```
+
+This is the live integration path; it has been tested against a mock DKG V10
+HTTP server, not a production node. A failed status or malformed response stops
+the sequence and reports the failing route.
 
 ## What is signed
 
@@ -184,5 +220,6 @@ cargo test --features slh-dsa-128s   # slow; exercises the SLH-DSA profile
 The test suite covers happy path, tampered Merkle root/digest/metadata, profile
 tamper, key substitution, wrong author, expiry, revoked key, missing trust store,
 encrypted key round-trip, wrong passphrase, key-file tamper, canonical-byte
-stability, trust-store upsert/revoke, evidence-bundle round-trip/tamper and
+stability, trust-store upsert/revoke, evidence-bundle round-trip/tamper,
+companion DKG quad generation, mock DKG lifecycle publishing and
 oversized/invalid inputs.
