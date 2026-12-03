@@ -1,0 +1,11 @@
+{
+  "contextGraphId": "cg:evidence",
+  "kaName": "pack-001",
+  "merkleRoot": "0x1111111111111111111111111111111111111111111111111111111111111111",
+  "eip712Digest": "0x2222222222222222222222222222222222222222222222222222222222222222",
+  "authorAddress": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reservedKaId": "123456789",
+  "schemeVersion": 1,
+  "chainId": 8453,
+  "kav10Address": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
