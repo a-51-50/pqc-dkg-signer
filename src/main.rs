@@ -1,13 +1,16 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use pqc_dkg_signer::types::{encode_b64, normalize_address};
 use pqc_dkg_signer::{
-    key_id_for, sign_seal, supported_profiles, verify_attestation, DkgSeal, EvidenceBundle,
-    KeyFile, PqcKeyPair, PqcSealAttestation, Profile, SignOptions, TrustSnapshot, TrustStore,
-    TrustedKey, VerificationPolicy,
+    key_id_for, publish_bundle, sign_seal, supported_profiles, verify_attestation, CompanionPlan,
+    DkgSeal, EvidenceBundle, KeyFile, PqcKeyPair, PqcSealAttestation, Profile, PublishConfig,
+    SignOptions, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
+use url::Url;
+use zeroize::Zeroizing;
 
 const MAX_JSON_BYTES: u64 = 1024 * 1024;
 
@@ -143,6 +146,25 @@ enum Command {
         allow_unbound: bool,
         #[arg(long)]
         json: bool,
+    },
+    /// Publish a companion evidence bundle through the local PQC TLS proxy.
+    BundlePublish {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        trust: PathBuf,
+        #[arg(long)]
+        context_graph: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = DEFAULT_PROXY_URL)]
+        proxy: String,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
+        proxy_token: Option<String>,
     },
 }
 
@@ -424,6 +446,69 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             } else {
                 Ok(ExitCode::from(2))
             }
+        }
+        Command::BundlePublish {
+            bundle,
+            trust,
+            context_graph,
+            name,
+            proxy,
+            timeout_secs,
+            dry_run,
+            proxy_token,
+        } => {
+            let bundle: EvidenceBundle = read_json(&bundle)?;
+            let trust_store = read_trust_store(&trust)?;
+            let verification = bundle.verify(&VerificationPolicy::default(), Some(&trust_store));
+            if !verification.is_valid {
+                return Err(format!(
+                    "refusing to publish an invalid bundle: {:?}",
+                    verification.errors
+                )
+                .into());
+            }
+            let plan = CompanionPlan::new(&bundle, &context_graph, name)?;
+            let proxy_url =
+                Url::parse(&proxy).map_err(|error| format!("invalid proxy URL: {error}"))?;
+            if proxy_url.scheme() != "http" {
+                return Err("bundle-publish currently requires the local http:// proxy URL".into());
+            }
+            if !(1..=600).contains(&timeout_secs) {
+                return Err("timeout_secs must be between 1 and 600".into());
+            }
+            let proxy_token = match proxy_token {
+                Some(value) if !value.is_empty() => {
+                    if value.contains('\r') || value.contains('\n') {
+                        return Err("proxy token must not contain CR/LF".into());
+                    }
+                    Some(Zeroizing::new(value))
+                }
+                _ => None,
+            };
+            if dry_run {
+                let urls = plan.urls(proxy_url.as_str());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "proxy": proxy_url.as_str(),
+                        "plan": plan,
+                        "urls": urls,
+                    }))?
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            let config = PublishConfig {
+                base_url: proxy_url,
+                proxy_token,
+                timeout: Duration::from_secs(timeout_secs),
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("tokio runtime: {error}"))?;
+            let published = runtime.block_on(publish_bundle(&plan, &config))?;
+            println!("{}", serde_json::to_string_pretty(&published)?);
+            Ok(ExitCode::SUCCESS)
         }
         Command::Profiles => {
             for profile in supported_profiles() {
