@@ -97,6 +97,11 @@ impl EvidenceBundle {
         Ok(serde_json::to_string_pretty(self)?)
     }
 
+    pub fn bundle_hash(&self) -> Result<String> {
+        let bytes = serde_json::to_vec(self)?;
+        Ok(format!("sha256:{}", hex::encode(Sha256::digest(bytes))))
+    }
+
     pub fn verify(&self, policy: &VerificationPolicy, trust: Option<&TrustStore>) -> BundleReport {
         let proof = verify_attestation(&self.proof, &self.seal, policy, trust);
         let mut errors = proof.errors.clone();
