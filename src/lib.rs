@@ -9,6 +9,7 @@
 //! later DKG seal extension, never inside the Merkle root it signs.
 
 pub mod bundle;
+pub mod dkg;
 pub mod error;
 pub mod keyfile;
 pub mod keys;
@@ -18,6 +19,10 @@ pub use bundle::{
     data_ref_matches_proof, proof_key_id_is_consistent, public_key_hash_from_attestation,
     validate_bundle_reference, BundleReport, EvidenceBundle, EvidenceDataRef, TrustSnapshot,
     BUNDLE_TYPE, BUNDLE_VERSION,
+};
+pub use dkg::{
+    publish_bundle, CompanionPlan, CompanionUrls, DkgQuad, PublishConfig, PublishReport,
+    DEFAULT_PROXY_URL,
 };
 pub use error::{Result, SignerError};
 pub use keyfile::KeyFile;
