@@ -1,8 +1,19 @@
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::post;
+use axum::{Json, Router};
 use pqc_dkg_signer::{
-    key_id_for, sign_seal, verify_attestation, DkgSeal, EvidenceBundle, KeyFile, PqcKeyPair,
-    Profile, SignOptions, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy,
+    key_id_for, publish_bundle, sign_seal, verify_attestation, CompanionPlan, DkgSeal,
+    EvidenceBundle, KeyFile, PqcKeyPair, Profile, PublishConfig, SignOptions, TrustSnapshot,
+    TrustStore, TrustedKey, VerificationPolicy,
 };
+use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use zeroize::Zeroizing;
 
 fn seal() -> DkgSeal {
     DkgSeal {
@@ -350,6 +361,109 @@ fn key_file_path_is_reported_by_key_id_helper() {
     assert_eq!(key_id_for(profile, &public_key), keypair.key_id());
 }
 
+fn evidence_bundle() -> (EvidenceBundle, TrustStore) {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let seal = seal();
+    let proof = sign_seal(&seal, &keypair, &options()).unwrap();
+    let trust = trust_for(&keypair, &seal.author_address);
+    let trusted_key = trust
+        .find(&seal.author_address, &keypair.key_id())
+        .unwrap()
+        .clone();
+    let snapshot =
+        TrustSnapshot::from_trusted_key(&trusted_key, Some(trust.canonical_hash().unwrap()))
+            .unwrap();
+    let bundle = EvidenceBundle::new(
+        seal,
+        proof,
+        Some("did:dkg:test/1".to_string()),
+        Some(snapshot),
+        None,
+    )
+    .unwrap();
+    (bundle, trust)
+}
+
+#[test]
+fn companion_plan_builds_dkg_quads() {
+    let (bundle, _trust) = evidence_bundle();
+    let plan = CompanionPlan::new(
+        &bundle,
+        "cg:evidence",
+        Some("pqc-evidence-test".to_string()),
+    )
+    .unwrap();
+    assert_eq!(plan.ka_name, "pqc-evidence-test");
+    assert!(plan.subject.starts_with("urn:dkg:pqc:evidence:"));
+    assert!(plan.quads.len() >= 6);
+    assert!(plan.quads.iter().all(|quad| quad.subject == plan.subject));
+    let bundle_quad = plan
+        .quads
+        .iter()
+        .find(|quad| quad.predicate.ends_with("pqcEvidenceBundle"))
+        .unwrap();
+    assert!(bundle_quad.object.starts_with('"'));
+    assert!(bundle_quad.object.ends_with('"'));
+    assert!(bundle_quad.object.contains("\\\"type\\\""));
+}
+
+#[tokio::test]
+async fn companion_publish_calls_dkg_lifecycle_through_proxy() {
+    let (bundle, _trust) = evidence_bundle();
+    let plan = CompanionPlan::new(
+        &bundle,
+        "cg:evidence",
+        Some("pqc-evidence-test".to_string()),
+    )
+    .unwrap();
+    let state = MockDkg::default();
+    let app = Router::new()
+        .route("/api/knowledge-assets", post(mock_create))
+        .route("/api/knowledge-assets/{name}/wm/write", post(mock_write))
+        .route(
+            "/api/knowledge-assets/{name}/wm/finalize",
+            post(mock_finalize),
+        )
+        .route("/api/knowledge-assets/{name}/swm/share", post(mock_share))
+        .route(
+            "/api/knowledge-assets/{name}/vm/publish",
+            post(mock_publish),
+        )
+        .with_state(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let config = PublishConfig {
+        base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
+        proxy_token: Some(Zeroizing::new("client-token".to_string())),
+        timeout: Duration::from_secs(5),
+    };
+    let report = publish_bundle(&plan, &config).await.unwrap();
+    assert_eq!(report.ka_name, "pqc-evidence-test");
+    assert_eq!(report.publish["jobId"], "job-1");
+
+    let calls = state.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(calls[0].route, "create");
+    assert_eq!(calls[1].route, "write:pqc-evidence-test");
+    assert_eq!(calls[2].route, "finalize:pqc-evidence-test");
+    assert_eq!(calls[3].route, "share:pqc-evidence-test");
+    assert_eq!(calls[4].route, "publish:pqc-evidence-test");
+    assert_eq!(calls[0].body["finalize"], false);
+    assert_eq!(
+        calls[1].body["quads"].as_array().unwrap().len(),
+        plan.quads.len()
+    );
+    assert!(calls
+        .iter()
+        .all(|call| call.proxy_token.as_deref() == Some("client-token")));
+
+    server.abort();
+}
+
 #[test]
 fn trust_store_upsert_and_revoke() {
     let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
@@ -376,6 +490,84 @@ fn trust_store_upsert_and_revoke() {
     assert!(trust
         .revoke(&seal.author_address, "sha256:missing")
         .is_err());
+}
+
+#[derive(Debug, Clone)]
+struct MockCall {
+    route: String,
+    body: Value,
+    proxy_token: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct MockDkg {
+    calls: Arc<Mutex<Vec<MockCall>>>,
+}
+
+fn record(state: &MockDkg, route: &str, headers: &HeaderMap, body: Value) {
+    state.calls.lock().unwrap().push(MockCall {
+        route: route.to_string(),
+        body,
+        proxy_token: headers
+            .get("x-pqc-proxy-token")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.to_string()),
+    });
+}
+
+async fn mock_create(
+    State(state): State<MockDkg>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(&state, "create", &headers, body);
+    Json(json!({"ok": true}))
+}
+
+async fn mock_write(
+    State(state): State<MockDkg>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(&state, &format!("write:{name}"), &headers, body.clone());
+    Json(json!({"written": body["quads"].as_array().map(Vec::len).unwrap_or(0)}))
+}
+
+async fn mock_finalize(
+    State(state): State<MockDkg>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(&state, &format!("finalize:{name}"), &headers, body);
+    Json(json!({
+        "merkleRoot": format!("0x{}", "11".repeat(32)),
+        "eip712Digest": format!("0x{}", "22".repeat(32)),
+    }))
+}
+
+async fn mock_share(
+    State(state): State<MockDkg>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    record(&state, &format!("share:{name}"), &headers, body);
+    Json(json!({"swmShared": true}))
+}
+
+async fn mock_publish(
+    State(state): State<MockDkg>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    record(&state, &format!("publish:{name}"), &headers, body);
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({"jobId": "job-1", "status": "queued"})),
+    )
 }
 
 #[test]
