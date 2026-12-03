@@ -22,6 +22,9 @@ pub enum SignerError {
     #[error("trust store error: {0}")]
     Trust(String),
 
+    #[error("DKG companion publish error: {0}")]
+    Dkg(String),
+
     #[error("time error: {0}")]
     Time(String),
 
