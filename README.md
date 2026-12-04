@@ -145,6 +145,31 @@ cargo run -- key-binding-revoke-publish --revocation .\revocation-signed.json `
   --context-graph "cg:evidence" --stage-only
 ```
 
+Key rotation creates both artifacts in one step:
+
+```powershell
+cargo run -- key-binding-rotate-plan --old-binding .\binding-signed.json `
+  --new-key .\new-key.bin --valid-from 2026-06-01T00:00:00Z `
+  --valid-until 2031-06-01T00:00:00Z --revoked-at 2026-06-01T00:00:00Z `
+  --reason "scheduled rotation" --out-dir .\rotation
+```
+
+The plan writes `binding-new.json` + typed data and `revocation-old.json` +
+typed data. Sign both in the author wallet, attach each signature with
+`key-binding-sign` / `key-binding-revoke-sign`, then apply atomically to the
+trust cache:
+
+```powershell
+cargo run -- key-binding-rotate-apply `
+  --old-revocation .\rotation\revocation-old-signed.json `
+  --new-binding .\rotation\binding-new-signed.json --trust .\trust.json
+```
+
+`key-binding-rotate-apply` verifies both wallet signatures and requires the same
+author and chain, different key IDs, and a revocation of the old key before it
+upserts the new binding. Publish both artifacts with the existing binding and
+revocation publish commands.
+
 The same artifact can be fetched back from DKG shared memory instead of a local
 file. The fetch verifies the wallet signature and key ID before returning it:
 
