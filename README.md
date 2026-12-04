@@ -393,6 +393,8 @@ Security properties and limits:
 - Plaintext TSA URLs are rejected except for `127.0.0.1`, `::1` and
   `localhost` test servers. Remote TSAs must use HTTPS.
 - The client does not attach the DKG proxy mTLS identity to TSA traffic.
+- TSA redirects are not followed, TSA URLs with embedded credentials are
+  rejected, and replies are capped at 4 MiB while streaming.
 - Without `--tsa-ca`, the CMS token signature and TSA certificate chain are
   **not** verified; the command checks the granted status, message imprint,
   nonce and metadata hashes.
@@ -596,8 +598,8 @@ via `pqcrypto-mldsa`: PQClean signatures verify in fips204 and fips204
 signatures verify in PQClean, including tamper rejection.
 
 `fuzz/` contains cargo-fuzz targets for proof JSON, evidence bundles, Merkle
-terms and key bindings/revocations. See `fuzz/README.md` for the nightly
-`cargo +nightly fuzz run ...` commands.
+terms, key bindings/revocations and RFC 3161 timestamp replies. See
+`fuzz/README.md` for the nightly `cargo +nightly fuzz run ...` commands.
 
 With `--features slh-dsa-128s`, `tests/acvp_slh_dsa.rs` runs NIST ACVP
 SLH-DSA-SHA2-128s key-generation and signature-verification vectors (including
