@@ -166,6 +166,13 @@ enum Command {
         /// Stop after share; do not call vm/publish.
         #[arg(long)]
         stage_only: bool,
+        /// Use vm/publish-async and poll the DKG publisher job.
+        #[arg(long)]
+        publish_async: bool,
+        #[arg(long, default_value_t = 2)]
+        poll_interval_secs: u64,
+        #[arg(long, default_value_t = 300)]
+        wait_timeout_secs: u64,
         #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
         proxy_token: Option<String>,
     },
@@ -459,6 +466,9 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             timeout_secs,
             dry_run,
             stage_only,
+            publish_async,
+            poll_interval_secs,
+            wait_timeout_secs,
             proxy_token,
         } => {
             let bundle: EvidenceBundle = read_json(&bundle)?;
@@ -479,6 +489,12 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             if !(1..=600).contains(&timeout_secs) {
                 return Err("timeout_secs must be between 1 and 600".into());
+            }
+            if !(1..=3600).contains(&poll_interval_secs) {
+                return Err("poll_interval_secs must be between 1 and 3600".into());
+            }
+            if !(1..=86400).contains(&wait_timeout_secs) {
+                return Err("wait_timeout_secs must be between 1 and 86400".into());
             }
             let proxy_token = match proxy_token {
                 Some(value) if !value.is_empty() => {
@@ -506,6 +522,9 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 proxy_token,
                 timeout: Duration::from_secs(timeout_secs),
                 stage_only,
+                publish_async,
+                poll_interval: Duration::from_secs(poll_interval_secs),
+                wait_timeout: Duration::from_secs(wait_timeout_secs),
             };
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
