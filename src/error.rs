@@ -37,6 +37,9 @@ pub enum SignerError {
     #[error("timestamp error: {0}")]
     Timestamp(String),
 
+    #[error("evidence pack error: {0}")]
+    Pack(String),
+
     #[error("time error: {0}")]
     Time(String),
 

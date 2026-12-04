@@ -5,9 +5,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use pqc_dkg_signer::{
     key_id_for, publish_bundle, render_evidence_report, sign_seal, verify_attestation,
-    write_evidence_pack, CompanionPlan, DkgSeal, EvidenceBundle, KeyFile, PqcKeyBinding,
-    PqcKeyPair, PqcKeyRevocation, Profile, PublishConfig, SignOptions, TrustSnapshot, TrustStore,
-    TrustedKey, VerificationPolicy,
+    verify_evidence_pack, write_evidence_pack, CompanionPlan, DkgSeal, EvidenceBundle, KeyFile,
+    PqcKeyBinding, PqcKeyPair, PqcKeyRevocation, Profile, PublishConfig, SignOptions,
+    TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -989,6 +989,24 @@ fn evidence_pack_writes_manifest_and_hashes() {
     );
     assert!(manifest["timestamp"].is_null());
     assert!(manifest["files"].as_array().unwrap().len() >= 6);
+    let verified = verify_evidence_pack(dir.path(), &VerificationPolicy::default(), Some(&trust))
+        .expect("pack verification");
+    assert!(verified.valid, "{:?}", verified.errors);
+    assert_eq!(verified.files_checked, pack.files.len());
+    assert!(!verified.timestamp);
+
+    let proof_path = dir.path().join("proof.json");
+    let original_proof = std::fs::read(&proof_path).expect("proof");
+    std::fs::write(&proof_path, b"{}").expect("tamper proof");
+    let tampered = verify_evidence_pack(dir.path(), &VerificationPolicy::default(), Some(&trust))
+        .expect("pack verification");
+    assert!(!tampered.valid);
+    assert!(tampered
+        .errors
+        .iter()
+        .any(|error| error.contains("proof.json: SHA-256")));
+    std::fs::write(&proof_path, original_proof).expect("restore proof");
+
     assert!(write_evidence_pack(
         &bundle,
         &bundle_bytes,
@@ -999,4 +1017,22 @@ fn evidence_pack_writes_manifest_and_hashes() {
         false
     )
     .is_err());
+
+    let mut manifest_value: Value =
+        serde_json::from_slice(&std::fs::read(&pack.manifest).expect("manifest")).expect("JSON");
+    manifest_value["files"].as_array_mut().expect("files").push(
+        json!({"name": "../escape", "sha256": format!("sha256:{}", "00".repeat(32)), "bytes": 0}),
+    );
+    std::fs::write(
+        &pack.manifest,
+        serde_json::to_vec_pretty(&manifest_value).expect("manifest JSON"),
+    )
+    .expect("write manifest");
+    let traversal = verify_evidence_pack(dir.path(), &VerificationPolicy::default(), Some(&trust))
+        .expect("pack verification");
+    assert!(!traversal.valid);
+    assert!(traversal
+        .errors
+        .iter()
+        .any(|error| error.contains("unsafe pack file name")));
 }

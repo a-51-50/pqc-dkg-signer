@@ -9,9 +9,9 @@ use crate::bundle::{BundleReport, EvidenceBundle};
 use crate::error::{Result, SignerError};
 use crate::report::render_evidence_report;
 use crate::timestamp::{verify_timestamp_reply, TimestampMetadata};
-use crate::types::{now_rfc3339, TrustStore};
+use crate::types::{now_rfc3339, TrustStore, VerificationPolicy};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,6 +51,234 @@ pub struct PackReport {
 pub struct PackTimestampRef<'a> {
     pub reply: &'a [u8],
     pub metadata: &'a TimestampMetadata,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackVerifyReport {
+    pub valid: bool,
+    pub pack_dir: PathBuf,
+    pub bundle_hash: String,
+    pub bundle_file_sha256: String,
+    pub timestamp: bool,
+    pub files_checked: usize,
+    pub errors: Vec<String>,
+}
+
+/// Verifies a pack directory against its own manifest.
+///
+/// This checks every listed file hash and size, the raw `bundle.json` hash,
+/// the canonical bundle hash, the bundle proof/binding policy and, when
+/// present, the RFC 3161 timestamp binding. The manifest is not signed; an
+/// attacker who can rewrite both the manifest and every file can make this
+/// report valid. Treat the bundle proof, wallet binding and timestamp token as
+/// the authoritative evidence.
+pub fn verify_evidence_pack(
+    pack_dir: &Path,
+    policy: &VerificationPolicy,
+    trust: Option<&TrustStore>,
+) -> Result<PackVerifyReport> {
+    let manifest_path = pack_dir.join("manifest.json");
+    let manifest_bytes = fs::read(&manifest_path)?;
+    if manifest_bytes.len() > 1024 * 1024 {
+        return Err(SignerError::Pack(
+            "manifest.json is larger than 1 MiB".to_string(),
+        ));
+    }
+    let manifest: Value = serde_json::from_slice(&manifest_bytes)?;
+    if manifest.get("type").and_then(Value::as_str) != Some(PACK_TYPE) {
+        return Err(SignerError::Pack(format!(
+            "manifest type is not {PACK_TYPE}"
+        )));
+    }
+    if manifest.get("version").and_then(Value::as_u64) != Some(PACK_VERSION as u64) {
+        return Err(SignerError::Pack(format!(
+            "manifest version is not {PACK_VERSION}"
+        )));
+    }
+    let files = manifest
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| SignerError::Pack("manifest has no files array".to_string()))?;
+    if files.len() > 64 {
+        return Err(SignerError::Pack(
+            "manifest lists more than 64 files".to_string(),
+        ));
+    }
+
+    let mut errors = Vec::new();
+    let mut files_checked = 0;
+    let mut has_bundle = false;
+    for entry in files {
+        let Some(name) = entry.get("name").and_then(Value::as_str) else {
+            errors.push("manifest file entry has no name".to_string());
+            continue;
+        };
+        if !safe_pack_name(name) {
+            errors.push(format!("unsafe pack file name: {name:?}"));
+            continue;
+        }
+        if name == "bundle.json" {
+            has_bundle = true;
+        }
+        let Some(expected_sha) = entry.get("sha256").and_then(Value::as_str) else {
+            errors.push(format!("{name}: manifest entry has no sha256"));
+            continue;
+        };
+        let Some(expected_bytes) = entry.get("bytes").and_then(Value::as_u64) else {
+            errors.push(format!("{name}: manifest entry has no byte size"));
+            continue;
+        };
+        let path = pack_dir.join(name);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                errors.push(format!("{name}: {error}"));
+                continue;
+            }
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            errors.push(format!("{name}: not a regular file"));
+            continue;
+        }
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                errors.push(format!("{name}: {error}"));
+                continue;
+            }
+        };
+        files_checked += 1;
+        if bytes.len() as u64 != expected_bytes {
+            errors.push(format!(
+                "{name}: {} bytes, manifest says {expected_bytes}",
+                bytes.len()
+            ));
+        }
+        let actual_sha = format!("sha256:{}", hex::encode(Sha256::digest(&bytes)));
+        if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+            errors.push(format!("{name}: SHA-256 does not match the manifest"));
+        }
+    }
+    if !has_bundle {
+        errors.push("manifest does not list bundle.json".to_string());
+    }
+
+    let bundle_bytes = match fs::read(pack_dir.join("bundle.json")) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            errors.push(format!("bundle.json: {error}"));
+            return Ok(PackVerifyReport {
+                valid: false,
+                pack_dir: pack_dir.to_path_buf(),
+                bundle_hash: String::new(),
+                bundle_file_sha256: String::new(),
+                timestamp: false,
+                files_checked,
+                errors,
+            });
+        }
+    };
+    let bundle_file_sha256 = format!("sha256:{}", hex::encode(Sha256::digest(&bundle_bytes)));
+    if manifest
+        .get("bundleFileSha256")
+        .and_then(Value::as_str)
+        .is_none_or(|expected| !expected.eq_ignore_ascii_case(&bundle_file_sha256))
+    {
+        errors.push("bundle.json SHA-256 does not match the manifest".to_string());
+    }
+    let bundle: EvidenceBundle = match serde_json::from_slice(&bundle_bytes) {
+        Ok(bundle) => bundle,
+        Err(error) => {
+            errors.push(format!("bundle.json: {error}"));
+            return Ok(PackVerifyReport {
+                valid: false,
+                pack_dir: pack_dir.to_path_buf(),
+                bundle_hash: String::new(),
+                bundle_file_sha256,
+                timestamp: false,
+                files_checked,
+                errors,
+            });
+        }
+    };
+    let bundle_hash = match bundle.bundle_hash() {
+        Ok(hash) => hash,
+        Err(error) => {
+            errors.push(error.to_string());
+            String::new()
+        }
+    };
+    if !bundle_hash.is_empty()
+        && manifest
+            .get("bundleHash")
+            .and_then(Value::as_str)
+            .is_none_or(|expected| !expected.eq_ignore_ascii_case(&bundle_hash))
+    {
+        errors.push("canonical bundle hash does not match the manifest".to_string());
+    }
+
+    let verification = bundle.verify(policy, trust);
+    if !verification.is_valid {
+        errors.extend(verification.errors.iter().cloned());
+    }
+
+    let timestamp_recorded = manifest
+        .get("timestamp")
+        .is_some_and(|value| !value.is_null());
+    if timestamp_recorded {
+        match verify_pack_timestamp(pack_dir, &bundle_bytes, &manifest) {
+            Ok(()) => {}
+            Err(error) => errors.push(error.to_string()),
+        }
+    } else if pack_dir.join("timestamp.tsr").exists() || pack_dir.join("timestamp.json").exists() {
+        errors.push("pack contains timestamp files but the manifest has no timestamp".to_string());
+    }
+
+    Ok(PackVerifyReport {
+        valid: errors.is_empty(),
+        pack_dir: pack_dir.to_path_buf(),
+        bundle_hash,
+        bundle_file_sha256,
+        timestamp: timestamp_recorded,
+        files_checked,
+        errors,
+    })
+}
+
+fn verify_pack_timestamp(pack_dir: &Path, bundle_bytes: &[u8], manifest: &Value) -> Result<()> {
+    let reply = fs::read(pack_dir.join("timestamp.tsr"))?;
+    let metadata: TimestampMetadata =
+        serde_json::from_slice(&fs::read(pack_dir.join("timestamp.json"))?)?;
+    let summary = validate_timestamp(bundle_bytes, &reply, &metadata)?;
+    let recorded = &manifest["timestamp"];
+    if recorded.get("granted").and_then(Value::as_bool) != Some(true) {
+        return Err(SignerError::Pack(
+            "manifest timestamp is not marked granted".to_string(),
+        ));
+    }
+    if recorded.get("tokenSha256").and_then(Value::as_str) != Some(summary.token_sha256.as_str()) {
+        return Err(SignerError::Pack(
+            "manifest timestamp token hash does not match the token".to_string(),
+        ));
+    }
+    if recorded.get("replySha256").and_then(Value::as_str) != Some(summary.reply_sha256.as_str()) {
+        return Err(SignerError::Pack(
+            "manifest timestamp reply hash does not match timestamp.tsr".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn safe_pack_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains(':')
+        && !name.chars().any(char::is_control)
 }
 
 #[allow(clippy::too_many_arguments)]
