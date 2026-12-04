@@ -321,6 +321,25 @@ The page prints cleanly to PDF from a browser; the raw JSON block is hidden in
 print media. Invalid bundles still produce a report with a `FAIL` verdict and
 the error list, and the command exits `2`.
 
+## Portable evidence pack
+
+`bundle-pack` writes an archival directory with the authoritative JSON
+artifacts, the printable report and a SHA-256 manifest:
+
+```powershell
+cargo run -- bundle-pack --bundle .\bundle.json --trust .\trust.json `
+  --out-dir .\evidence-pack
+```
+
+The pack contains `bundle.json`, `seal.json`, `proof.json`,
+`key-binding.json` (when embedded), `trust-store.json` (when supplied),
+`evidence-report.html`, `README.txt` and `manifest.json`. The manifest records
+the bundle hash, verification verdict and every file hash. It is an integrity
+aid, not a signature.
+
+An invalid bundle still produces a pack with a `FAIL` verdict and exits `2`.
+Use `--force` to overwrite an existing pack.
+
 ## Publishing the companion KA
 
 `bundle-publish` creates a companion DKG V10 Knowledge Asset through the local
@@ -535,7 +554,8 @@ uint256 boundary encoding, AuthorAttestation digest and compact signature
 recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
 `KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
 DKG quad generation, printable evidence report rendering and HTML escaping,
-NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer vectors, RustCrypto and PQClean
+portable evidence pack manifests and file hashes, NIST ACVP ML-DSA-65
+keyGen/sigGen/sigVer vectors, RustCrypto and PQClean
 cross-implementation interop, an HTTPS/mTLS proxy client handshake over
 X25519MLKEM768, mock DKG lifecycle publishing, async publisher job polling and
 oversized/invalid inputs.

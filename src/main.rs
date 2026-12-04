@@ -4,10 +4,10 @@ use pqc_dkg_signer::{
     fetch_author_signature, fetch_ka_quads, fetch_key_binding, fetch_key_revocation,
     ka_number_from_reserved, key_id_for, now_rfc3339, parse_rfc3339, publish_plan,
     render_evidence_report, sign_seal, supported_profiles, verify_attestation,
-    verify_created_event, verify_onchain, CompanionPlan, DkgAuthorAttestation, DkgQuadTerms,
-    DkgSeal, EvidenceBundle, KeyFile, OnchainConfig, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation,
-    PqcSealAttestation, Profile, PublishConfig, RemoteConfig, SignOptions, TrustSnapshot,
-    TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
+    verify_created_event, verify_onchain, write_evidence_pack, CompanionPlan, DkgAuthorAttestation,
+    DkgQuadTerms, DkgSeal, EvidenceBundle, KeyFile, OnchainConfig, PqcKeyBinding, PqcKeyPair,
+    PqcKeyRevocation, PqcSealAttestation, Profile, PublishConfig, RemoteConfig, SignOptions,
+    TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -318,6 +318,21 @@ enum Command {
         allow_unbound: bool,
         #[arg(long)]
         out: PathBuf,
+    },
+    /// Write a portable evidence pack with artifacts and a SHA-256 manifest.
+    BundlePack {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        trust: Option<PathBuf>,
+        #[arg(long)]
+        author: Option<String>,
+        #[arg(long)]
+        allow_unbound: bool,
+        #[arg(long)]
+        out_dir: PathBuf,
+        #[arg(long)]
+        force: bool,
     },
     /// Verify a bundle against its wallet binding fetched from DKG shared memory.
     BundleVerifyOnline {
@@ -1196,6 +1211,40 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             println!("valid: {}", report.is_valid);
             println!("bundleHash: {}", bundle.bundle_hash()?);
             if report.is_valid {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Command::BundlePack {
+            bundle,
+            trust,
+            author,
+            allow_unbound,
+            out_dir,
+            force,
+        } => {
+            let bundle: EvidenceBundle = read_json(&bundle)?;
+            let trust_store = match trust {
+                Some(path) => Some(read_trust_store(&path)?),
+                None => None,
+            };
+            let policy = VerificationPolicy {
+                expected_author: author,
+                require_key_binding: !allow_unbound,
+                ..VerificationPolicy::default()
+            };
+            let report = bundle.verify(&policy, trust_store.as_ref());
+            let pack =
+                write_evidence_pack(&bundle, &report, trust_store.as_ref(), &out_dir, force)?;
+            println!("pack: {}", pack.out_dir.display());
+            println!("manifest: {}", pack.manifest.display());
+            println!("files: {}", pack.files.len());
+            println!("valid: {}", pack.valid);
+            for error in &pack.errors {
+                println!("error: {error}");
+            }
+            if pack.valid {
                 Ok(ExitCode::SUCCESS)
             } else {
                 Ok(ExitCode::from(2))

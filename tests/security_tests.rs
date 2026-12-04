@@ -5,8 +5,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use pqc_dkg_signer::{
     key_id_for, publish_bundle, render_evidence_report, sign_seal, verify_attestation,
-    CompanionPlan, DkgSeal, EvidenceBundle, KeyFile, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation,
-    Profile, PublishConfig, SignOptions, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy,
+    write_evidence_pack, CompanionPlan, DkgSeal, EvidenceBundle, KeyFile, PqcKeyBinding,
+    PqcKeyPair, PqcKeyRevocation, Profile, PublishConfig, SignOptions, TrustSnapshot, TrustStore,
+    TrustedKey, VerificationPolicy,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -950,4 +951,28 @@ fn evidence_report_renders_and_escapes_html() {
     assert!(html.contains("Wallet key binding") || bundle.key_binding.is_none());
     assert!(!html.contains("<script>alert('x')</script>"));
     assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+}
+
+#[test]
+fn evidence_pack_writes_manifest_and_hashes() {
+    use sha2::{Digest, Sha256};
+    let (bundle, trust) = evidence_bundle();
+    let report = bundle.verify(&VerificationPolicy::default(), Some(&trust));
+    assert!(report.is_valid, "{:?}", report);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let pack = write_evidence_pack(&bundle, &report, Some(&trust), dir.path(), false)
+        .expect("evidence pack");
+    assert!(pack.valid);
+    assert!(pack.files.len() >= 6);
+    for file in &pack.files {
+        let bytes = std::fs::read(dir.path().join(&file.name)).expect("pack file");
+        let hash = format!("sha256:{}", hex::encode(Sha256::digest(&bytes)));
+        assert_eq!(file.sha256, hash, "{}", file.name);
+    }
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(&pack.manifest).expect("manifest")).expect("JSON");
+    assert_eq!(manifest["type"], "DkgPqcEvidencePack");
+    assert_eq!(manifest["verification"]["valid"], true);
+    assert!(manifest["files"].as_array().unwrap().len() >= 6);
+    assert!(write_evidence_pack(&bundle, &report, Some(&trust), dir.path(), false).is_err());
 }
