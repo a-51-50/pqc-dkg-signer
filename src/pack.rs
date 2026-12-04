@@ -141,21 +141,19 @@ pub fn verify_evidence_pack(
             errors.push(format!("{name}: not a regular file"));
             continue;
         }
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
+        let (actual_sha, actual_bytes) = match file_sha256_and_len(&path) {
+            Ok((sha256, bytes)) => (sha256, bytes),
             Err(error) => {
                 errors.push(format!("{name}: {error}"));
                 continue;
             }
         };
         files_checked += 1;
-        if bytes.len() as u64 != expected_bytes {
+        if actual_bytes != expected_bytes {
             errors.push(format!(
-                "{name}: {} bytes, manifest says {expected_bytes}",
-                bytes.len()
+                "{name}: {actual_bytes} bytes, manifest says {expected_bytes}"
             ));
         }
-        let actual_sha = format!("sha256:{}", hex::encode(Sha256::digest(&bytes)));
         if !actual_sha.eq_ignore_ascii_case(expected_sha) {
             errors.push(format!("{name}: SHA-256 does not match the manifest"));
         }
@@ -470,8 +468,25 @@ fn write_file(out_dir: &Path, name: &str, bytes: &[u8], force: bool) -> Result<(
 }
 
 fn file_sha256(path: &Path) -> Result<String> {
-    let bytes = fs::read(path)?;
-    Ok(format!("sha256:{}", hex::encode(Sha256::digest(bytes))))
+    Ok(file_sha256_and_len(path)?.0)
+}
+
+fn file_sha256_and_len(path: &Path) -> Result<(String, u64)> {
+    use std::io::Read;
+
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut len = 0u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        len += read as u64;
+    }
+    Ok((format!("sha256:{}", hex::encode(hasher.finalize())), len))
 }
 
 fn pack_readme() -> String {
