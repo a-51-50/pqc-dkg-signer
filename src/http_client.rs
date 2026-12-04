@@ -29,7 +29,6 @@ pub fn install_default_provider() {
 }
 
 pub fn build_proxy_http_client(timeout: Duration) -> Result<Client> {
-    install_default_provider();
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if let Some(path) = env_path(PROXY_CA_ENV)? {
@@ -50,16 +49,34 @@ pub fn build_proxy_http_client(timeout: Duration) -> Result<Client> {
         None => None,
     };
 
+    build_client(timeout, roots, identity)
+}
+
+/// Public HTTPS client for external services such as a TSA. It uses the
+/// bundled webpki roots and deliberately does not attach the proxy client
+/// identity, so TSA traffic cannot leak the proxy certificate.
+pub fn build_public_https_client(timeout: Duration) -> Result<Client> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    build_client(timeout, roots, None)
+}
+
+fn build_client(
+    timeout: Duration,
+    roots: RootCertStore,
+    identity: Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>,
+) -> Result<Client> {
+    install_default_provider();
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     provider.kx_groups = vec![X25519MLKEM768, X25519, SECP256R1, SECP384R1];
     let builder = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
-        .map_err(|error| SignerError::Dkg(format!("proxy TLS versions: {error}")))?
+        .map_err(|error| SignerError::Dkg(format!("TLS versions: {error}")))?
         .with_root_certificates(roots);
     let mut tls = match identity {
         Some((certificates, key)) => builder
             .with_client_auth_cert(certificates, key)
-            .map_err(|error| SignerError::Dkg(format!("proxy client identity: {error}")))?,
+            .map_err(|error| SignerError::Dkg(format!("client identity: {error}")))?,
         None => builder.with_no_client_auth(),
     };
     tls.alpn_protocols = vec![b"http/1.1".to_vec()];

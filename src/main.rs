@@ -4,11 +4,13 @@ use pqc_dkg_signer::{
     fetch_author_signature, fetch_ka_quads, fetch_key_binding, fetch_key_revocation,
     ka_number_from_reserved, key_id_for, now_rfc3339, parse_rfc3339, publish_plan,
     render_evidence_report, sign_seal, supported_profiles, verify_attestation,
-    verify_created_event, verify_onchain, write_evidence_pack, CompanionPlan, DkgAuthorAttestation,
-    DkgQuadTerms, DkgSeal, EvidenceBundle, KeyFile, OnchainConfig, PqcKeyBinding, PqcKeyPair,
-    PqcKeyRevocation, PqcSealAttestation, Profile, PublishConfig, RemoteConfig, SignOptions,
-    TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
+    verify_created_event, verify_onchain, verify_timestamp_reply, write_evidence_pack,
+    CompanionPlan, DkgAuthorAttestation, DkgQuadTerms, DkgSeal, EvidenceBundle, KeyFile,
+    OnchainConfig, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation, PqcSealAttestation, Profile,
+    PublishConfig, RemoteConfig, SignOptions, TimestampClient, TimestampMetadata, TrustSnapshot,
+    TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
 };
+use sha2::Digest as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -333,6 +335,34 @@ enum Command {
         out_dir: PathBuf,
         #[arg(long)]
         force: bool,
+    },
+    /// Request an RFC 3161 timestamp token for a bundle file.
+    BundleTimestamp {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        tsa_url: String,
+        /// Raw DER TimeStampResp (`.tsr`) output path.
+        #[arg(long)]
+        out: PathBuf,
+        /// JSON metadata output path; defaults to `<out>.json`.
+        #[arg(long)]
+        meta: Option<PathBuf>,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Verify a stored RFC 3161 reply against a bundle and its metadata.
+    BundleTimestampVerify {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        tsr: PathBuf,
+        #[arg(long)]
+        meta: PathBuf,
+        #[arg(long)]
+        json: bool,
     },
     /// Verify a bundle against its wallet binding fetched from DKG shared memory.
     BundleVerifyOnline {
@@ -1245,6 +1275,147 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!("error: {error}");
             }
             if pack.valid {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Command::BundleTimestamp {
+            bundle,
+            tsa_url,
+            out,
+            meta,
+            timeout_secs,
+            force,
+        } => {
+            let meta_path = meta.unwrap_or_else(|| {
+                let mut path = out.clone().into_os_string();
+                path.push(".json");
+                PathBuf::from(path)
+            });
+            if out.exists() && !force {
+                return Err(format!(
+                    "{} already exists; pass --force to overwrite",
+                    out.display()
+                )
+                .into());
+            }
+            if meta_path.exists() && !force {
+                return Err(format!(
+                    "{} already exists; pass --force to overwrite",
+                    meta_path.display()
+                )
+                .into());
+            }
+            let metadata = fs::metadata(&bundle)?;
+            if metadata.len() > MAX_JSON_BYTES {
+                return Err(format!(
+                    "{} is larger than the {} byte bundle limit",
+                    bundle.display(),
+                    MAX_JSON_BYTES
+                )
+                .into());
+            }
+            let data = fs::read(&bundle)?;
+            let runtime = new_runtime()?;
+            let client = TimestampClient::new(&tsa_url, Duration::from_secs(timeout_secs.max(1)))?;
+            let outcome = runtime.block_on(client.stamp(&data))?;
+            fs::write(&out, &outcome.reply)?;
+            fs::write(&meta_path, serde_json::to_string_pretty(&outcome.metadata)?)?;
+            println!("tsr: {}", out.display());
+            println!("meta: {}", meta_path.display());
+            println!("imprint: sha256:{}", outcome.metadata.message_imprint);
+            println!("nonce: {}", outcome.metadata.nonce);
+            println!("status: {}", outcome.metadata.status);
+            println!("granted: {}", outcome.metadata.granted);
+            if let Some(gen_time) = &outcome.metadata.token_gen_time {
+                println!("genTime: {gen_time}");
+            }
+            println!("token: {}", outcome.metadata.token_sha256);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::BundleTimestampVerify {
+            bundle,
+            tsr,
+            meta,
+            json,
+        } => {
+            let metadata = fs::metadata(&bundle)?;
+            if metadata.len() > MAX_JSON_BYTES {
+                return Err(format!(
+                    "{} is larger than the {} byte bundle limit",
+                    bundle.display(),
+                    MAX_JSON_BYTES
+                )
+                .into());
+            }
+            let data = fs::read(&bundle)?;
+            let reply = fs::read(&tsr)?;
+            let meta: TimestampMetadata = read_json(&meta)?;
+            let imprint: [u8; 32] = sha2::Sha256::digest(&data).into();
+            let nonce = u64::from_str_radix(meta.nonce.trim(), 16)
+                .map_err(|error| format!("metadata nonce is not hexadecimal: {error}"))?;
+            let parsed = verify_timestamp_reply(&reply, &imprint, Some(nonce))?;
+            let token = parsed.token.as_deref().unwrap_or_default();
+            let token_sha256 = format!("sha256:{}", hex::encode(sha2::Sha256::digest(token)));
+            let reply_sha256 = format!("sha256:{}", hex::encode(sha2::Sha256::digest(&reply)));
+            let mut errors = Vec::new();
+            if !meta.digest_algorithm.eq_ignore_ascii_case("sha256") {
+                errors.push("metadata digestAlgorithm is not sha256".to_string());
+            }
+            if !meta
+                .message_imprint
+                .eq_ignore_ascii_case(&hex::encode(imprint))
+            {
+                errors.push("metadata messageImprint does not match the bundle".to_string());
+            }
+            if !meta.reply_sha256.eq_ignore_ascii_case(&reply_sha256) {
+                errors.push("metadata replySha256 does not match the .tsr file".to_string());
+            }
+            if !meta.token_sha256.eq_ignore_ascii_case(&token_sha256) {
+                errors.push("metadata tokenSha256 does not match the token".to_string());
+            }
+            if meta.nonce != format!("{nonce:016x}") {
+                errors.push("metadata nonce is not canonically encoded".to_string());
+            }
+            if meta.token_gen_time.as_deref()
+                != parsed.tst_info.as_ref().map(|info| info.gen_time.as_str())
+            {
+                errors.push("metadata genTime does not match the token".to_string());
+            }
+            let report = serde_json::json!({
+                "valid": errors.is_empty(),
+                "bundle": bundle.display().to_string(),
+                "tsr": tsr.display().to_string(),
+                "imprint": format!("sha256:{}", hex::encode(imprint)),
+                "nonce": format!("{nonce:016x}"),
+                "status": parsed.status,
+                "granted": parsed.granted(),
+                "genTime": parsed.tst_info.as_ref().map(|info| info.gen_time.clone()),
+                "policy": parsed.tst_info.as_ref().map(|info| info.policy.clone()),
+                "serialNumber": parsed.tst_info.as_ref().map(|info| info.serial_number.clone()),
+                "tokenSha256": token_sha256,
+                "replySha256": reply_sha256,
+                "errors": errors,
+            });
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("imprint: sha256:{}", hex::encode(imprint));
+                println!("nonce: {nonce:016x}");
+                println!("status: {}", parsed.status);
+                println!("granted: {}", parsed.granted());
+                if let Some(info) = &parsed.tst_info {
+                    println!("genTime: {}", info.gen_time);
+                    println!("policy: {}", info.policy);
+                }
+                println!("token: {token_sha256}");
+                println!("valid: {}", errors.is_empty());
+                for error in &errors {
+                    println!("error: {error}");
+                }
+            }
+            if errors.is_empty() {
                 Ok(ExitCode::SUCCESS)
             } else {
                 Ok(ExitCode::from(2))

@@ -20,6 +20,7 @@ pub mod onchain;
 pub mod pack;
 pub mod remote;
 pub mod report;
+pub mod timestamp;
 pub mod types;
 
 pub use binding::{
@@ -43,7 +44,8 @@ pub use dkg_verify::{
 };
 pub use error::{Result, SignerError};
 pub use http_client::{
-    build_proxy_http_client, install_default_provider, PROXY_CA_ENV, PROXY_IDENTITY_ENV,
+    build_proxy_http_client, build_public_https_client, install_default_provider, PROXY_CA_ENV,
+    PROXY_IDENTITY_ENV,
 };
 pub use keyfile::KeyFile;
 pub use keys::PqcKeyPair;
@@ -56,6 +58,12 @@ pub use remote::{
     ka_number_from_reserved, RemoteConfig,
 };
 pub use report::render_evidence_report;
+pub use timestamp::{
+    build_timestamp_request, parse_timestamp_reply, validate_tsa_url, verify_timestamp_reply,
+    ParsedTimestampReply, TimestampClient, TimestampMetadata, TimestampOutcome, TstInfo,
+    TIMESTAMP_METADATA_TYPE, TIMESTAMP_METADATA_VERSION, TIMESTAMP_QUERY_CONTENT_TYPE,
+    TIMESTAMP_REPLY_CONTENT_TYPE,
+};
 pub use types::{
     key_id_for, now_rfc3339, parse_rfc3339, supported_profiles, DkgSeal, PqcSealAttestation,
     Profile, SignOptions, TrustStore, TrustedKey, VerificationPolicy, VerificationReport,

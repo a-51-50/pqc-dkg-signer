@@ -34,6 +34,9 @@ pub enum SignerError {
     #[error("DKG companion publish error: {0}")]
     Dkg(String),
 
+    #[error("timestamp error: {0}")]
+    Timestamp(String),
+
     #[error("time error: {0}")]
     Time(String),
 
