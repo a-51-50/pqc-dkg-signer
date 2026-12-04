@@ -163,6 +163,9 @@ enum Command {
         timeout_secs: u64,
         #[arg(long)]
         dry_run: bool,
+        /// Stop after share; do not call vm/publish.
+        #[arg(long)]
+        stage_only: bool,
         #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
         proxy_token: Option<String>,
     },
@@ -455,6 +458,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             proxy,
             timeout_secs,
             dry_run,
+            stage_only,
             proxy_token,
         } => {
             let bundle: EvidenceBundle = read_json(&bundle)?;
@@ -501,6 +505,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 base_url: proxy_url,
                 proxy_token,
                 timeout: Duration::from_secs(timeout_secs),
+                stage_only,
             };
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
