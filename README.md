@@ -266,13 +266,20 @@ checks `eth_chainId`, the latest entry of `getMerkleRoots(kaId)`, and the ERC-72
 cargo run -- dkg-verify-onchain --seal .\seal.json `
   --rpc-url https://sepolia.base.org `
   --storage-contract 0x<DKGKnowledgeAssets> `
-  --expected-owner 0x<expected-nft-owner>
+  --expected-owner 0x<expected-nft-owner> `
+  --check-created-event --event-from-block 0x<deployment-block>
 ```
 
 `kaId` is the packed `reservedKaId` from the seal. `--expected-owner` defaults to
-the seal author. The command is covered by a mock JSON-RPC test (chain id, root
-stack, owner, tampered root/owner) but has not yet been run against a funded
-testnet deployment.
+the seal author. `--check-created-event` replays `KnowledgeAssetCreated` logs via
+`eth_getLogs`, filters by indexed `kaId` + author, decodes the event's string and
+`bytes32 merkleRoot`, and compares that mint root to the seal. `--event-from-block`
+must be a concrete block number (decimal or `0x` hex); use the contract
+deployment block to keep the scan bounded.
+
+The command is covered by mock JSON-RPC tests (chain id, root stack, owner,
+created-event replay, tampered root/owner) but has not yet been run against a
+funded testnet deployment.
 
 Current limits: private subtrees must be supplied with `--private-root`; the
 verifier expects DKG-canonical N-Triples terms (the node's own store output) and
@@ -466,7 +473,7 @@ stability, trust-store upsert/revoke, evidence-bundle round-trip/tamper,
 wallet-signed EIP-712 bindings (including a digest vector generated with
 ethers v6), binding tamper/author mismatch, signed revocation, DKG binding and
 revocation lookup, V10 Merkle root vectors, AuthorAttestation digest and compact
-signature recovery, SWM quad and `_meta` seal fetch, on-chain root/owner
-cross-check against a mock JSON-RPC server, companion DKG quad generation, mock
-DKG lifecycle publishing, async publisher job polling and oversized/invalid
-inputs.
+signature recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
+`KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
+DKG quad generation, mock DKG lifecycle publishing, async publisher job polling
+and oversized/invalid inputs.
