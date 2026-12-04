@@ -1,11 +1,12 @@
 use clap::{Parser, Subcommand, ValueEnum};
-use pqc_dkg_signer::types::{encode_b64, normalize_address};
+use pqc_dkg_signer::types::{encode_b64, hex32_bytes, normalize_address};
 use pqc_dkg_signer::{
-    fetch_key_binding, fetch_key_revocation, key_id_for, now_rfc3339, parse_rfc3339, publish_plan,
-    sign_seal, supported_profiles, verify_attestation, CompanionPlan, DkgSeal, EvidenceBundle,
-    KeyFile, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation, PqcSealAttestation, Profile,
-    PublishConfig, RemoteConfig, SignOptions, TrustSnapshot, TrustStore, TrustedKey,
-    VerificationPolicy, DEFAULT_PROXY_URL,
+    fetch_author_signature, fetch_ka_quads, fetch_key_binding, fetch_key_revocation,
+    ka_number_from_reserved, key_id_for, now_rfc3339, parse_rfc3339, publish_plan, sign_seal,
+    supported_profiles, verify_attestation, CompanionPlan, DkgAuthorAttestation, DkgQuadTerms,
+    DkgSeal, EvidenceBundle, KeyFile, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation,
+    PqcSealAttestation, Profile, PublishConfig, RemoteConfig, SignOptions, TrustSnapshot,
+    TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -292,6 +293,54 @@ enum Command {
         proxy_token: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// Independently recompute a DKG V10 Merkle root and author attestation.
+    DkgVerify {
+        #[arg(long)]
+        seal: PathBuf,
+        /// JSON array of {subject,predicate,object}, or an object with `quads`.
+        #[arg(long)]
+        quads: PathBuf,
+        /// Compact EIP-712 author signature r (32-byte hex).
+        #[arg(long)]
+        author_r: Option<String>,
+        /// Compact EIP-712 author signature vs (32-byte EIP-2098 hex).
+        #[arg(long)]
+        author_vs: Option<String>,
+        /// Optional private subtree root, repeatable (32-byte hex).
+        #[arg(long)]
+        private_root: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fetch a published KA's SWM quads and `_meta` seal signature, then verify.
+    DkgVerifyOnline {
+        #[arg(long)]
+        seal: PathBuf,
+        #[arg(long)]
+        context_graph: String,
+        #[arg(long)]
+        proxy: String,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
+        #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
+        proxy_token: Option<String>,
+        /// Skip the `_meta` fetch and verify these compact signature parts.
+        #[arg(long)]
+        author_r: Option<String>,
+        #[arg(long)]
+        author_vs: Option<String>,
+        #[arg(long)]
+        private_root: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the DKG AuthorAttestation typed data and EIP-712 digest for a seal.
+    DkgDigest {
+        #[arg(long)]
+        seal: PathBuf,
+        #[arg(long)]
+        typed_data: Option<PathBuf>,
     },
     /// Publish a companion evidence bundle through the local PQC TLS proxy.
     BundlePublish {
@@ -1093,6 +1142,200 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 Ok(ExitCode::from(2))
             }
         }
+        Command::DkgVerify {
+            seal,
+            quads,
+            author_r,
+            author_vs,
+            private_root,
+            json,
+        } => {
+            let seal = read_json::<DkgSeal>(&seal)?.normalize()?;
+            let quads = read_dkg_quads(&quads)?;
+            let mut private_roots = Vec::with_capacity(private_root.len());
+            for root in &private_root {
+                private_roots.push(hex32_bytes(root, "privateRoot")?);
+            }
+            let attestation = DkgAuthorAttestation::new(
+                &seal.merkle_root,
+                &seal.author_address,
+                u8::try_from(seal.scheme_version)
+                    .map_err(|_| "schemeVersion does not fit uint8")?,
+                &seal.reserved_ka_id,
+                seal.chain_id,
+                &seal.kav10_address,
+            )?;
+            let computed_digest = attestation.eip712_digest()?;
+            let digest_ok = computed_digest.eq_ignore_ascii_case(&seal.eip712_digest);
+
+            let mut errors = Vec::new();
+            let computed_root =
+                match pqc_dkg_signer::structured_merkle_root_v10(&quads, &private_roots) {
+                    Ok(root) => {
+                        let root = format!("0x{}", hex::encode(root));
+                        if !root.eq_ignore_ascii_case(&seal.merkle_root) {
+                            errors.push(
+                                "recomputed V10 Merkle root does not match the seal".to_string(),
+                            );
+                        }
+                        Some(root)
+                    }
+                    Err(error) => {
+                        errors.push(error.to_string());
+                        None
+                    }
+                };
+            let merkle_ok = computed_root
+                .as_deref()
+                .is_some_and(|root| root.eq_ignore_ascii_case(&seal.merkle_root));
+            if !digest_ok {
+                errors.push("recomputed EIP-712 digest does not match the seal".to_string());
+            }
+            let (author_ok, recovered, author_error) = match (&author_r, &author_vs) {
+                (Some(r), Some(vs)) => match attestation.recover_compact_signer(r, vs) {
+                    Ok(address) => (true, Some(address), None),
+                    Err(error) => (false, None, Some(error.to_string())),
+                },
+                _ => (
+                    false,
+                    None,
+                    Some(
+                        "compact author signature (--author-r/--author-vs) not supplied"
+                            .to_string(),
+                    ),
+                ),
+            };
+            if let Some(error) = &author_error {
+                errors.push(error.clone());
+            }
+            let valid = merkle_ok && digest_ok && author_ok && errors.is_empty();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "valid": valid,
+                        "merkleRootValid": merkle_ok,
+                        "computedMerkleRoot": computed_root,
+                        "expectedMerkleRoot": seal.merkle_root,
+                        "eip712DigestValid": digest_ok,
+                        "computedEip712Digest": computed_digest,
+                        "authorSignatureValid": author_ok,
+                        "recoveredAuthor": recovered,
+                        "errors": errors,
+                    }))?
+                );
+            } else {
+                println!("valid: {valid}");
+                println!("merkleRootValid: {merkle_ok}");
+                if let Some(root) = &computed_root {
+                    println!("computedMerkleRoot: {root}");
+                }
+                println!("expectedMerkleRoot: {}", seal.merkle_root);
+                println!("eip712DigestValid: {digest_ok}");
+                println!("authorSignatureValid: {author_ok}");
+                if let Some(recovered) = &recovered {
+                    println!("recoveredAuthor: {recovered}");
+                }
+                for error in &errors {
+                    println!("error: {error}");
+                }
+                println!("result: {}", if valid { "PASS" } else { "FAIL" });
+            }
+            if valid {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Command::DkgVerifyOnline {
+            seal,
+            context_graph,
+            proxy,
+            timeout_secs,
+            proxy_token,
+            author_r,
+            author_vs,
+            private_root,
+            json,
+        } => {
+            let seal = read_json::<DkgSeal>(&seal)?.normalize()?;
+            let config = build_remote_config(&proxy, timeout_secs, proxy_token)?;
+            let runtime = new_runtime()?;
+            let (r, vs) = match (author_r, author_vs) {
+                (Some(r), Some(vs)) => (r, vs),
+                _ => {
+                    let name = seal
+                        .ka_name
+                        .as_deref()
+                        .ok_or("seal.kaName is required to fetch the _meta author signature")?;
+                    runtime.block_on(fetch_author_signature(
+                        &config,
+                        &context_graph,
+                        &seal.author_address,
+                        name,
+                    ))?
+                }
+            };
+            let ka_number = ka_number_from_reserved(&seal.reserved_ka_id)?;
+            let quads = runtime.block_on(fetch_ka_quads(
+                &config,
+                &context_graph,
+                &seal.author_address,
+                seal.chain_id,
+                ka_number,
+            ))?;
+            let mut private_roots = Vec::with_capacity(private_root.len());
+            for root in &private_root {
+                private_roots.push(hex32_bytes(root, "privateRoot")?);
+            }
+            let (valid, report) = verify_dkg_inputs(&seal, &quads, &private_roots, &r, &vs)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("valid: {valid}");
+                println!("merkleRootValid: {}", report["merkleRootValid"]);
+                println!("computedMerkleRoot: {}", report["computedMerkleRoot"]);
+                println!("expectedMerkleRoot: {}", report["expectedMerkleRoot"]);
+                println!("eip712DigestValid: {}", report["eip712DigestValid"]);
+                println!("authorSignatureValid: {}", report["authorSignatureValid"]);
+                if !report["recoveredAuthor"].is_null() {
+                    println!("recoveredAuthor: {}", report["recoveredAuthor"]);
+                }
+                if let Some(errors) = report["errors"].as_array() {
+                    for error in errors {
+                        println!("error: {error}");
+                    }
+                }
+                println!("quads: {}", quads.len());
+                println!("result: {}", if valid { "PASS" } else { "FAIL" });
+            }
+            if valid {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Command::DkgDigest { seal, typed_data } => {
+            let seal = read_json::<DkgSeal>(&seal)?.normalize()?;
+            let attestation = DkgAuthorAttestation::new(
+                &seal.merkle_root,
+                &seal.author_address,
+                u8::try_from(seal.scheme_version)
+                    .map_err(|_| "schemeVersion does not fit uint8")?,
+                &seal.reserved_ka_id,
+                seal.chain_id,
+                &seal.kav10_address,
+            )?;
+            if let Some(path) = typed_data {
+                fs::write(
+                    &path,
+                    serde_json::to_string_pretty(&attestation.typed_data()?)?,
+                )?;
+                println!("typedData: {}", path.display());
+            }
+            println!("eip712Digest: {}", attestation.eip712_digest()?);
+            Ok(ExitCode::SUCCESS)
+        }
         Command::BundlePublish {
             bundle,
             trust,
@@ -1168,6 +1411,65 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn verify_dkg_inputs(
+    seal: &DkgSeal,
+    quads: &[DkgQuadTerms],
+    private_roots: &[[u8; 32]],
+    author_r: &str,
+    author_vs: &str,
+) -> Result<(bool, serde_json::Value), Box<dyn std::error::Error>> {
+    let attestation = DkgAuthorAttestation::new(
+        &seal.merkle_root,
+        &seal.author_address,
+        u8::try_from(seal.scheme_version).map_err(|_| "schemeVersion does not fit uint8")?,
+        &seal.reserved_ka_id,
+        seal.chain_id,
+        &seal.kav10_address,
+    )?;
+    let computed_digest = attestation.eip712_digest()?;
+    let digest_ok = computed_digest.eq_ignore_ascii_case(&seal.eip712_digest);
+    let mut errors = Vec::new();
+    let computed_root = match pqc_dkg_signer::structured_merkle_root_v10(quads, private_roots) {
+        Ok(root) => {
+            let root = format!("0x{}", hex::encode(root));
+            if !root.eq_ignore_ascii_case(&seal.merkle_root) {
+                errors.push("recomputed V10 Merkle root does not match the seal".to_string());
+            }
+            Some(root)
+        }
+        Err(error) => {
+            errors.push(error.to_string());
+            None
+        }
+    };
+    let merkle_ok = computed_root
+        .as_deref()
+        .is_some_and(|root| root.eq_ignore_ascii_case(&seal.merkle_root));
+    if !digest_ok {
+        errors.push("recomputed EIP-712 digest does not match the seal".to_string());
+    }
+    let (author_ok, recovered) = match attestation.recover_compact_signer(author_r, author_vs) {
+        Ok(address) => (true, Some(address)),
+        Err(error) => {
+            errors.push(error.to_string());
+            (false, None)
+        }
+    };
+    let valid = merkle_ok && digest_ok && author_ok && errors.is_empty();
+    let report = serde_json::json!({
+        "valid": valid,
+        "merkleRootValid": merkle_ok,
+        "computedMerkleRoot": computed_root,
+        "expectedMerkleRoot": seal.merkle_root,
+        "eip712DigestValid": digest_ok,
+        "computedEip712Digest": computed_digest,
+        "authorSignatureValid": author_ok,
+        "recoveredAuthor": recovered,
+        "errors": errors,
+    });
+    Ok((valid, report))
 }
 
 fn build_remote_config(
@@ -1286,6 +1588,22 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Box<dyn s
     }
     let bytes = fs::read(path)?;
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn read_dkg_quads(path: &Path) -> Result<Vec<DkgQuadTerms>, Box<dyn std::error::Error>> {
+    let value: serde_json::Value = read_json(path)?;
+    if value.is_array() {
+        return Ok(serde_json::from_value(value)?);
+    }
+    if value.get("subject").is_some() {
+        return Ok(vec![serde_json::from_value(value)?]);
+    }
+    let array = value
+        .get("quads")
+        .or_else(|| value.pointer("/result/quads"))
+        .cloned()
+        .ok_or("expected a JSON array of quads or an object with a quads array")?;
+    Ok(serde_json::from_value(array)?)
 }
 
 fn read_trust_store(path: &Path) -> Result<TrustStore, Box<dyn std::error::Error>> {
