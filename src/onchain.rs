@@ -96,6 +96,7 @@ pub async fn verify_onchain(
         ));
     }
 
+    crate::http_client::install_default_provider();
     let client = reqwest::Client::builder()
         .timeout(config.timeout)
         .build()
@@ -171,6 +172,7 @@ pub async fn verify_created_event(
     let expected_author = normalize_address(expected_author, "expectedAuthor")?;
     let storage = normalize_address(&config.storage_contract, "storageContract")?;
     let from_block = normalize_block_number(from_block)?;
+    crate::http_client::install_default_provider();
     let client = reqwest::Client::builder()
         .timeout(config.timeout)
         .build()
