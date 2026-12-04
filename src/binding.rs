@@ -896,6 +896,43 @@ mod tests {
     }
 
     #[test]
+    fn future_revocation_preserves_historical_validity() {
+        let binding = test_binding();
+        let signed = binding
+            .clone()
+            .with_signature(&wallet_sign(&binding.eip712_digest_bytes().unwrap()))
+            .unwrap();
+        let mut store = TrustStore::default();
+        store.upsert(signed.to_trusted_key(None).unwrap()).unwrap();
+        let mut revocation = PqcKeyRevocation::new(
+            TEST_AUTHOR,
+            &signed.key_id,
+            "2027-01-01T00:00:00Z".to_string(),
+            None,
+            31337,
+        )
+        .unwrap();
+        revocation.signature = wallet_sign(&revocation.eip712_digest_bytes().unwrap());
+        revocation.apply_to_trust_store(&mut store).unwrap();
+        let key = store.find(TEST_AUTHOR, &signed.key_id).unwrap();
+
+        let before = OffsetDateTime::parse(
+            "2026-06-01T00:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        let after = OffsetDateTime::parse(
+            "2028-01-01T00:00:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        assert!(key.covers_at(before, Duration::ZERO));
+        assert!(!key.covers_at(after, Duration::ZERO));
+        assert!(key.is_active(before, Duration::ZERO));
+        assert!(!key.is_active(after, Duration::ZERO));
+    }
+
+    #[test]
     fn binding_quads_embed_the_signed_json() {
         let signed = test_binding()
             .with_signature(&wallet_sign(&test_binding().eip712_digest_bytes().unwrap()))
