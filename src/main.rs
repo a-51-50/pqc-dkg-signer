@@ -3,10 +3,11 @@ use pqc_dkg_signer::types::{encode_b64, hex32_bytes, normalize_address};
 use pqc_dkg_signer::{
     fetch_author_signature, fetch_ka_quads, fetch_key_binding, fetch_key_revocation,
     ka_number_from_reserved, key_id_for, now_rfc3339, parse_rfc3339, publish_plan, sign_seal,
-    supported_profiles, verify_attestation, verify_onchain, CompanionPlan, DkgAuthorAttestation,
-    DkgQuadTerms, DkgSeal, EvidenceBundle, KeyFile, OnchainConfig, PqcKeyBinding, PqcKeyPair,
-    PqcKeyRevocation, PqcSealAttestation, Profile, PublishConfig, RemoteConfig, SignOptions,
-    TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
+    supported_profiles, verify_attestation, verify_created_event, verify_onchain, CompanionPlan,
+    DkgAuthorAttestation, DkgQuadTerms, DkgSeal, EvidenceBundle, KeyFile, OnchainConfig,
+    PqcKeyBinding, PqcKeyPair, PqcKeyRevocation, PqcSealAttestation, Profile, PublishConfig,
+    RemoteConfig, SignOptions, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy,
+    DEFAULT_PROXY_URL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -373,6 +374,12 @@ enum Command {
         /// Expected NFT owner. Defaults to the seal author.
         #[arg(long)]
         expected_owner: Option<String>,
+        /// Replay KnowledgeAssetCreated logs for the packed kaId.
+        #[arg(long)]
+        check_created_event: bool,
+        /// First block for the event scan (decimal or 0x hex).
+        #[arg(long, default_value = "0x0")]
+        event_from_block: String,
         #[arg(long, default_value_t = 30)]
         timeout_secs: u64,
         #[arg(long)]
@@ -1453,6 +1460,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             rpc_url,
             storage_contract,
             expected_owner,
+            check_created_event,
+            event_from_block,
             timeout_secs,
             json,
         } => {
@@ -1471,17 +1480,45 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 storage_contract,
                 timeout: Duration::from_secs(timeout_secs),
             };
-            let report = new_runtime()?.block_on(verify_onchain(
+            let runtime = new_runtime()?;
+            let report = runtime.block_on(verify_onchain(
                 &config,
                 seal.chain_id,
                 &seal.reserved_ka_id,
                 &seal.merkle_root,
                 &expected_owner,
             ))?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
+            let created_event = if check_created_event {
+                Some(runtime.block_on(verify_created_event(
+                    &config,
+                    &seal.reserved_ka_id,
+                    &seal.merkle_root,
+                    &expected_owner,
+                    &event_from_block,
+                ))?)
             } else {
-                println!("valid: {}", report.is_valid);
+                None
+            };
+            let event_valid = created_event
+                .as_ref()
+                .map(|event| event.is_valid())
+                .unwrap_or(true);
+            let valid = report.is_valid && event_valid;
+            if json {
+                if let Some(event) = &created_event {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "valid": valid,
+                            "onchain": report,
+                            "createdEvent": event,
+                        }))?
+                    );
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+            } else {
+                println!("valid: {valid}");
                 println!("chainIdValid: {}", report.chain_id_ok);
                 println!("rootValid: {}", report.root_ok);
                 println!("ownerValid: {}", report.owner_ok);
@@ -1494,12 +1531,25 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 if let Some(owner) = &report.owner {
                     println!("owner: {owner}");
                 }
+                if let Some(event) = &created_event {
+                    println!("createdEventFound: {}", event.found);
+                    println!("createdEventRootValid: {}", event.root_ok);
+                    if let Some(root) = &event.event_root {
+                        println!("createdEventRoot: {root}");
+                    }
+                    if let Some(hash) = &event.transaction_hash {
+                        println!("createdEventTx: {hash}");
+                    }
+                    for error in &event.errors {
+                        println!("createdEventError: {error}");
+                    }
+                }
                 for error in &report.errors {
                     println!("error: {error}");
                 }
-                println!("result: {}", if report.is_valid { "PASS" } else { "FAIL" });
+                println!("result: {}", if valid { "PASS" } else { "FAIL" });
             }
-            if report.is_valid {
+            if valid {
                 Ok(ExitCode::SUCCESS)
             } else {
                 Ok(ExitCode::from(2))

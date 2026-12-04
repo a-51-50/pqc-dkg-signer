@@ -36,6 +36,31 @@ impl std::fmt::Debug for OnchainConfig {
     }
 }
 
+const KNOWLEDGE_ASSET_CREATED: &str =
+    "KnowledgeAssetCreated(uint256,address,string,bytes32,uint88,uint40,uint40,uint96,bool)";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedEventReport {
+    pub found: bool,
+    pub root_ok: bool,
+    pub expected_root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transaction_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_number: Option<String>,
+    pub logs_scanned: usize,
+    pub errors: Vec<String>,
+}
+
+impl CreatedEventReport {
+    pub fn is_valid(&self) -> bool {
+        self.found && self.root_ok && self.errors.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnchainReport {
@@ -129,6 +154,174 @@ pub async fn verify_onchain(
         owner: Some(owner),
         errors,
     })
+}
+
+/// Replays `KnowledgeAssetCreated` logs for one KA and checks the mint root.
+/// `from_block` accepts `0x` hex or a decimal block number; `latest` is
+/// intentionally rejected so the caller chooses a bounded range.
+pub async fn verify_created_event(
+    config: &OnchainConfig,
+    ka_id: &str,
+    expected_root: &str,
+    expected_author: &str,
+    from_block: &str,
+) -> Result<CreatedEventReport> {
+    validate_decimal(ka_id, "kaId")?;
+    validate_hex32(expected_root, "expectedRoot")?;
+    let expected_author = normalize_address(expected_author, "expectedAuthor")?;
+    let storage = normalize_address(&config.storage_contract, "storageContract")?;
+    let from_block = normalize_block_number(from_block)?;
+    let client = reqwest::Client::builder()
+        .timeout(config.timeout)
+        .build()
+        .map_err(|error| SignerError::Onchain(format!("HTTP client: {error}")))?;
+
+    let ka_word = decimal_word(ka_id)?;
+    let author_word = address_word(&expected_author)?;
+    let topic0 = format!(
+        "0x{}",
+        hex::encode(Keccak256::digest(KNOWLEDGE_ASSET_CREATED.as_bytes()))
+    );
+    let result = rpc_call(
+        &client,
+        config,
+        "eth_getLogs",
+        json!([{
+            "address": storage,
+            "fromBlock": from_block,
+            "toBlock": "latest",
+            "topics": [
+                topic0,
+                format!("0x{}", hex::encode(ka_word)),
+                format!("0x{}", hex::encode(author_word))
+            ]
+        }]),
+    )
+    .await?;
+    let logs = result
+        .as_array()
+        .ok_or_else(|| SignerError::Onchain("eth_getLogs returned no array".to_string()))?;
+    let mut errors = Vec::new();
+    for log in logs {
+        let data = log
+            .get("data")
+            .and_then(Value::as_str)
+            .map(|value| decode_hex(value, "event data"))
+            .transpose()?;
+        let Some(data) = data else {
+            continue;
+        };
+        match decode_created_root(&data) {
+            Ok(root) => {
+                let event_root = format!("0x{}", hex::encode(root));
+                let root_ok = event_root.eq_ignore_ascii_case(expected_root);
+                let report = CreatedEventReport {
+                    found: true,
+                    root_ok,
+                    expected_root: expected_root.to_string(),
+                    event_root: Some(event_root),
+                    transaction_hash: log
+                        .get("transactionHash")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    block_number: log
+                        .get("blockNumber")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    logs_scanned: logs.len(),
+                    errors,
+                };
+                return Ok(report);
+            }
+            Err(error) => errors.push(error.to_string()),
+        }
+    }
+    Ok(CreatedEventReport {
+        found: false,
+        root_ok: false,
+        expected_root: expected_root.to_string(),
+        event_root: None,
+        transaction_hash: None,
+        block_number: None,
+        logs_scanned: logs.len(),
+        errors,
+    })
+}
+
+fn normalize_block_number(value: &str) -> Result<String> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("latest")
+        || value.eq_ignore_ascii_case("pending")
+        || value.eq_ignore_ascii_case("earliest")
+    {
+        return Err(SignerError::Onchain(
+            "from-block must be a concrete block number".to_string(),
+        ));
+    }
+    if let Some(raw) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        if raw.is_empty() || !raw.chars().all(|character| character.is_ascii_hexdigit()) {
+            return Err(SignerError::Onchain("from-block is not hex".to_string()));
+        }
+        return Ok(value.to_string());
+    }
+    if value.is_empty() || !value.chars().all(|character| character.is_ascii_digit()) {
+        return Err(SignerError::Onchain(
+            "from-block must be a decimal or 0x-hex block number".to_string(),
+        ));
+    }
+    Ok(format!(
+        "0x{:x}",
+        value
+            .parse::<u64>()
+            .map_err(|_| { SignerError::Onchain("from-block does not fit uint64".to_string()) })?
+    ))
+}
+
+fn decode_created_root(data: &[u8]) -> Result<[u8; 32]> {
+    if data.len() < 64 {
+        return Err(SignerError::Onchain(
+            "KnowledgeAssetCreated data is too short".to_string(),
+        ));
+    }
+    let string_offset = read_usize(&data[..32], "event string offset")?;
+    if string_offset + 32 > data.len() {
+        return Err(SignerError::Onchain(
+            "KnowledgeAssetCreated string offset is out of bounds".to_string(),
+        ));
+    }
+    let string_len = read_usize(
+        &data[string_offset..string_offset + 32],
+        "event string length",
+    )?;
+    let padded = string_len
+        .checked_add(31)
+        .ok_or_else(|| SignerError::Onchain("event string length overflow".to_string()))?
+        / 32
+        * 32;
+    let root_offset = string_offset
+        .checked_add(32)
+        .and_then(|value| value.checked_add(padded))
+        .ok_or_else(|| SignerError::Onchain("event root offset overflow".to_string()))?;
+    if root_offset + 32 > data.len() {
+        return Err(SignerError::Onchain(
+            "KnowledgeAssetCreated root is out of bounds".to_string(),
+        ));
+    }
+    let mut root = [0u8; 32];
+    root.copy_from_slice(&data[root_offset..root_offset + 32]);
+    Ok(root)
+}
+
+fn address_word(address: &str) -> Result<[u8; 32]> {
+    let address = normalize_address(address, "event address")?;
+    let bytes = hex::decode(&address[2..])
+        .map_err(|error| SignerError::Onchain(format!("event address: {error}")))?;
+    let mut word = [0u8; 32];
+    word[12..].copy_from_slice(&bytes);
+    Ok(word)
 }
 
 async fn rpc_chain_id(client: &reqwest::Client, config: &OnchainConfig) -> Result<u64> {
@@ -384,5 +577,77 @@ mod tests {
         let mut out = [0u8; 32];
         out[24..].copy_from_slice(&value.to_be_bytes());
         out
+    }
+
+    #[tokio::test]
+    async fn replays_knowledge_asset_created_root() {
+        let topic0 = format!(
+            "0x{}",
+            hex::encode(Keccak256::digest(KNOWLEDGE_ASSET_CREATED.as_bytes()))
+        );
+        let ka_word = format!("0x{}", hex::encode(decimal_word(KA_ID).unwrap()));
+        let author_word = format!("0x{}", hex::encode(address_word(OWNER).unwrap()));
+        let mut data = Vec::new();
+        data.extend_from_slice(&word(32));
+        data.extend_from_slice(&word(4));
+        let mut operation = [0u8; 32];
+        operation[..4].copy_from_slice(b"op-1");
+        data.extend_from_slice(&operation);
+        data.extend_from_slice(&hex::decode(&ROOT[2..]).unwrap());
+        for value in [1u64, 2, 3, 4, 1] {
+            data.extend_from_slice(&word(value));
+        }
+        let event_data = format!("0x{}", hex::encode(data));
+        let app = Router::new().route(
+            "/",
+            post(move |Json(body): Json<Value>| {
+                let topic0 = topic0.clone();
+                let ka_word = ka_word.clone();
+                let author_word = author_word.clone();
+                let event_data = event_data.clone();
+                async move {
+                    let logs = if body["method"] == "eth_getLogs" {
+                        json!([{
+                            "address": STORAGE,
+                            "topics": [topic0, ka_word, author_word],
+                            "data": event_data,
+                            "blockNumber": "0x10",
+                            "transactionHash": "0xabc"
+                        }])
+                    } else {
+                        json!([])
+                    };
+                    Json(json!({"jsonrpc": "2.0", "id": 1, "result": logs}))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let config = OnchainConfig {
+            rpc_url: Url::parse(&format!("http://{addr}/")).unwrap(),
+            storage_contract: STORAGE.to_string(),
+            timeout: Duration::from_secs(5),
+        };
+        let report = verify_created_event(&config, KA_ID, ROOT, OWNER, "0x0")
+            .await
+            .unwrap();
+        assert!(report.is_valid(), "{report:?}");
+        assert_eq!(report.event_root.as_deref(), Some(ROOT));
+
+        let tampered = verify_created_event(
+            &config,
+            KA_ID,
+            "0x0000000000000000000000000000000000000000000000000000000000000001",
+            OWNER,
+            "0x0",
+        )
+        .await
+        .unwrap();
+        assert!(!tampered.is_valid());
+        assert!(!tampered.root_ok);
+        server.abort();
     }
 }
