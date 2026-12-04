@@ -1,7 +1,7 @@
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use pqc_dkg_signer::{
     key_id_for, publish_bundle, sign_seal, verify_attestation, CompanionPlan, DkgSeal,
@@ -441,6 +441,9 @@ async fn companion_publish_calls_dkg_lifecycle_through_proxy() {
         proxy_token: Some(Zeroizing::new("client-token".to_string())),
         timeout: Duration::from_secs(5),
         stage_only: false,
+        publish_async: false,
+        poll_interval: Duration::from_millis(10),
+        wait_timeout: Duration::from_secs(2),
     };
     let report = publish_bundle(&plan, &config).await.unwrap();
     assert_eq!(report.ka_name, "pqc-evidence-test");
@@ -466,6 +469,57 @@ async fn companion_publish_calls_dkg_lifecycle_through_proxy() {
         .iter()
         .all(|call| call.proxy_token.as_deref() == Some("client-token")));
 
+    server.abort();
+}
+
+#[tokio::test]
+async fn companion_publish_async_polls_publisher_job() {
+    let (bundle, _trust) = evidence_bundle();
+    let plan = CompanionPlan::new(
+        &bundle,
+        "cg:evidence",
+        Some("pqc-evidence-async".to_string()),
+    )
+    .unwrap();
+    let state = MockDkg::default();
+    let app = Router::new()
+        .route("/api/knowledge-assets", post(mock_create))
+        .route("/api/knowledge-assets/{name}/wm/write", post(mock_write))
+        .route(
+            "/api/knowledge-assets/{name}/wm/finalize",
+            post(mock_finalize),
+        )
+        .route("/api/knowledge-assets/{name}/swm/share", post(mock_share))
+        .route(
+            "/api/knowledge-assets/{name}/vm/publish-async",
+            post(mock_publish_async),
+        )
+        .route("/api/publisher/job", get(mock_job))
+        .with_state(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let config = PublishConfig {
+        base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
+        proxy_token: None,
+        timeout: Duration::from_secs(5),
+        stage_only: false,
+        publish_async: true,
+        poll_interval: Duration::from_millis(10),
+        wait_timeout: Duration::from_secs(2),
+    };
+    let report = publish_bundle(&plan, &config).await.unwrap();
+    assert!(report.publish_async);
+    assert_eq!(report.job_id.as_deref(), Some("job-async-1"));
+    assert_eq!(report.publish["job"]["status"], "finalized");
+
+    let calls = state.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 6);
+    assert_eq!(calls[4].route, "publish-async:pqc-evidence-async");
+    assert_eq!(calls[5].route, "job");
     server.abort();
 }
 
@@ -573,6 +627,24 @@ async fn mock_publish(
         StatusCode::ACCEPTED,
         Json(json!({"jobId": "job-1", "status": "queued"})),
     )
+}
+
+async fn mock_publish_async(
+    State(state): State<MockDkg>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    record(&state, &format!("publish-async:{name}"), &headers, body);
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({"jobId": "job-async-1", "state": "queued"})),
+    )
+}
+
+async fn mock_job(State(state): State<MockDkg>, headers: HeaderMap) -> Json<Value> {
+    record(&state, "job", &headers, json!({}));
+    Json(json!({"job": {"status": "finalized", "txHash": "0xasync"}}))
 }
 
 #[test]
