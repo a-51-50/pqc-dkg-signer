@@ -399,8 +399,10 @@ cargo run -- canonical --proof .\proof.json
 
 Key files use Argon2id (64 MiB, 3 iterations, 1 lane) and AES-256-GCM. The header
 (including profile and public key) is authenticated as AAD. The passphrase is read
-from `DKG_PQC_PASSPHRASE`; it is never printed or logged. The key file is not a
-hardware-backed key; production deployments should use an HSM or OS key store
+from `DKG_PQC_PASSPHRASE`; it is never printed or logged. On Unix the key file is
+created with mode `0600`; on Windows it inherits the directory ACL, so keep it
+in a user-protected directory. The key file is not a hardware-backed key;
+production deployments should use an HSM, DPAPI/CNG or another OS key store
 where available.
 
 ## Trust model

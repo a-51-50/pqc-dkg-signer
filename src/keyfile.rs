@@ -73,6 +73,7 @@ impl KeyFile {
         out.extend_from_slice(&(ciphertext.len() as u32).to_le_bytes());
         out.extend_from_slice(&ciphertext);
         fs::write(path, out)?;
+        restrict_permissions(path)?;
         Ok(())
     }
 
@@ -112,6 +113,22 @@ impl KeyFile {
         let parsed = parse_header(&bytes)?;
         Ok((parsed.profile, parsed.public_key.to_vec()))
     }
+}
+
+#[cfg(unix)]
+fn restrict_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(path)?.permissions();
+    permissions.set_mode(0o600);
+    fs::set_permissions(path, permissions)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restrict_permissions(_path: &Path) -> Result<()> {
+    // Windows inherits the directory ACL. Keep the key in a user-protected
+    // directory; a future release can add a DPAPI/CNG-backed key source.
+    Ok(())
 }
 
 struct ParsedHeader<'a> {
