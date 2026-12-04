@@ -348,6 +348,21 @@ An invalid bundle still produces a pack with a `FAIL` verdict and exits `2`;
 an invalid timestamp aborts the pack. Use `--force` to overwrite an existing
 pack.
 
+Recipients verify the whole pack against its manifest, the embedded bundle and
+the optional timestamp:
+
+```powershell
+cargo run -- bundle-pack-verify --dir .\evidence-pack --trust .\trust.json
+```
+
+The command rejects unsafe manifest paths, symlinks, size or SHA-256 mismatches,
+a canonical bundle hash mismatch, an invalid bundle proof/binding and a
+timestamp that no longer covers `bundle.json`. It exits `2` on failure. Pass
+`--allow-unbound` only for integrity-only checks and `--json` for machine output.
+The manifest itself is not signed; an attacker who can rewrite every file can
+make the manifest consistent. The bundle proof, wallet binding and timestamp
+token remain authoritative.
+
 ## RFC 3161 timestamps
 
 `bundle-timestamp` requests a standard RFC 3161 timestamp token over the exact
@@ -597,7 +612,8 @@ recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
 `KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
 DKG quad generation, printable evidence report rendering and HTML escaping,
 portable evidence pack manifests, raw bundle file hashes and timestamp binding,
-RFC 3161 request DER, granted/rejected reply parsing, imprint and nonce binding,
+pack-wide hash/path verification with tamper rejection, RFC 3161 request DER,
+granted/rejected reply parsing, imprint and nonce binding,
 a loopback TSA HTTP round-trip, real OpenSSL `ts` request/token interoperability
 (skipped when `openssl` is absent), NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer
 vectors, RustCrypto and PQClean cross-implementation interop, an HTTPS/mTLS
