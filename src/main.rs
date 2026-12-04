@@ -5,11 +5,11 @@ use pqc_dkg_signer::{
     ka_number_from_reserved, key_id_for, now_rfc3339, parse_rfc3339, publish_plan,
     render_evidence_report, sign_seal, supported_profiles, verify_attestation,
     verify_created_event, verify_evidence_pack, verify_onchain, verify_timestamp_reply,
-    write_evidence_pack, CompanionPlan, DkgAuthorAttestation, DkgQuadTerms, DkgSeal,
-    EvidenceBundle, KeyFile, OnchainConfig, PackTimestampRef, PqcKeyBinding, PqcKeyPair,
-    PqcKeyRevocation, PqcSealAttestation, Profile, PublishConfig, RemoteConfig, SignOptions,
-    TimestampClient, TimestampMetadata, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy,
-    DEFAULT_PROXY_URL,
+    verify_timestamp_with_openssl, write_evidence_pack, CompanionPlan, DkgAuthorAttestation,
+    DkgQuadTerms, DkgSeal, EvidenceBundle, KeyFile, OnchainConfig, PackTimestampRef, PqcKeyBinding,
+    PqcKeyPair, PqcKeyRevocation, PqcSealAttestation, Profile, PublishConfig, RemoteConfig,
+    SignOptions, TimestampClient, TimestampMetadata, TrustSnapshot, TrustStore, TrustedKey,
+    VerificationPolicy, DEFAULT_PROXY_URL,
 };
 use sha2::Digest as _;
 use std::fs;
@@ -368,6 +368,12 @@ enum Command {
         tsr: PathBuf,
         #[arg(long)]
         meta: PathBuf,
+        /// PEM CA bundle for full OpenSSL CMS/TSA chain verification.
+        #[arg(long)]
+        tsa_ca: Option<PathBuf>,
+        /// OpenSSL binary used when --tsa-ca is set.
+        #[arg(long, default_value = "openssl")]
+        openssl_bin: String,
         #[arg(long)]
         json: bool,
     },
@@ -1438,6 +1444,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             bundle,
             tsr,
             meta,
+            tsa_ca,
+            openssl_bin,
             json,
         } => {
             let metadata = fs::metadata(&bundle)?;
@@ -1483,6 +1491,13 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             {
                 errors.push("metadata genTime does not match the token".to_string());
             }
+            let mut token_signature_verified = false;
+            if let Some(tsa_ca) = &tsa_ca {
+                match verify_timestamp_with_openssl(&openssl_bin, &tsr, &bundle, tsa_ca) {
+                    Ok(()) => token_signature_verified = true,
+                    Err(error) => errors.push(error.to_string()),
+                }
+            }
             let report = serde_json::json!({
                 "valid": errors.is_empty(),
                 "bundle": bundle.display().to_string(),
@@ -1496,6 +1511,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 "serialNumber": parsed.tst_info.as_ref().map(|info| info.serial_number.clone()),
                 "tokenSha256": token_sha256,
                 "replySha256": reply_sha256,
+                "tokenSignatureVerified": token_signature_verified,
+                "tsaCa": tsa_ca.as_ref().map(|path| path.display().to_string()),
                 "errors": errors,
             });
             if json {
@@ -1510,6 +1527,9 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     println!("policy: {}", info.policy);
                 }
                 println!("token: {token_sha256}");
+                if tsa_ca.is_some() {
+                    println!("tokenSignatureVerified: {token_signature_verified}");
+                }
                 println!("valid: {}", errors.is_empty());
                 for error in &errors {
                     println!("error: {error}");

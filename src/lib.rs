@@ -63,9 +63,9 @@ pub use remote::{
 pub use report::render_evidence_report;
 pub use timestamp::{
     build_timestamp_request, parse_timestamp_reply, validate_tsa_url, verify_timestamp_reply,
-    ParsedTimestampReply, TimestampClient, TimestampMetadata, TimestampOutcome, TstInfo,
-    TIMESTAMP_METADATA_TYPE, TIMESTAMP_METADATA_VERSION, TIMESTAMP_QUERY_CONTENT_TYPE,
-    TIMESTAMP_REPLY_CONTENT_TYPE,
+    verify_timestamp_with_openssl, ParsedTimestampReply, TimestampClient, TimestampMetadata,
+    TimestampOutcome, TstInfo, TIMESTAMP_METADATA_TYPE, TIMESTAMP_METADATA_VERSION,
+    TIMESTAMP_QUERY_CONTENT_TYPE, TIMESTAMP_REPLY_CONTENT_TYPE,
 };
 pub use types::{
     key_id_for, now_rfc3339, parse_rfc3339, supported_profiles, DkgSeal, PqcSealAttestation,

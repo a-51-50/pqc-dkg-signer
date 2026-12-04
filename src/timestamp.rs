@@ -18,6 +18,7 @@ use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 use std::time::Duration;
 
 pub const TIMESTAMP_QUERY_CONTENT_TYPE: &str = "application/timestamp-query";
@@ -372,6 +373,52 @@ pub fn validate_tsa_url(value: &str) -> Result<()> {
         scheme => Err(SignerError::Timestamp(format!(
             "unsupported TSA URL scheme: {scheme}"
         ))),
+    }
+}
+
+/// Verifies the CMS token signature and TSA certificate chain with the
+/// OpenSSL `ts` command.
+///
+/// This is optional because it requires an OpenSSL 3.x binary. The built-in
+/// parser intentionally does not implement CMS path validation; use this
+/// helper when a trusted TSA CA is available.
+pub fn verify_timestamp_with_openssl(
+    openssl_bin: &str,
+    reply_path: &Path,
+    data_path: &Path,
+    tsa_ca_path: &Path,
+) -> Result<()> {
+    if openssl_bin.trim().is_empty() {
+        return Err(SignerError::Timestamp(
+            "OpenSSL binary name is empty".to_string(),
+        ));
+    }
+    for path in [reply_path, data_path, tsa_ca_path] {
+        if !path.is_file() {
+            return Err(SignerError::Timestamp(format!(
+                "{} is not a file",
+                path.display()
+            )));
+        }
+    }
+    let output = std::process::Command::new(openssl_bin.trim())
+        .args(["ts", "-verify", "-in"])
+        .arg(reply_path)
+        .arg("-data")
+        .arg(data_path)
+        .arg("-CAfile")
+        .arg(tsa_ca_path)
+        .output()
+        .map_err(|error| SignerError::Timestamp(format!("could not run {openssl_bin}: {error}")))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr: String = stderr.chars().take(2000).collect();
+        Err(SignerError::Timestamp(format!(
+            "OpenSSL rejected the timestamp token: {}",
+            stderr.trim()
+        )))
     }
 }
 

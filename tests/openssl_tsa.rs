@@ -4,7 +4,9 @@
 //! throwaway CA and TSA certificate, feeds our DER request to `openssl ts
 //! -reply`, parses the real CMS token and asks OpenSSL to verify the token.
 
-use pqc_dkg_signer::{build_timestamp_request, verify_timestamp_reply};
+use pqc_dkg_signer::{
+    build_timestamp_request, verify_timestamp_reply, verify_timestamp_with_openssl,
+};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, CustomExtension, DnType, IsCa, KeyPair,
     KeyUsagePurpose, SerialNumber,
@@ -124,6 +126,23 @@ fn openssl_accepts_our_request_and_we_parse_its_token() {
         String::from_utf8_lossy(&verify.stdout),
         String::from_utf8_lossy(&verify.stderr)
     );
+
+    verify_timestamp_with_openssl(
+        &openssl,
+        &dir.path().join("reply.tsr"),
+        &dir.path().join("data.bin"),
+        &dir.path().join("ca.pem"),
+    )
+    .expect("helper verifies the CMS token and TSA chain");
+
+    fs::write(dir.path().join("wrong.bin"), b"different data\n").expect("write wrong data");
+    assert!(verify_timestamp_with_openssl(
+        &openssl,
+        &dir.path().join("reply.tsr"),
+        &dir.path().join("wrong.bin"),
+        &dir.path().join("ca.pem"),
+    )
+    .is_err());
 }
 
 fn write_tsa_material(dir: &std::path::Path) {
