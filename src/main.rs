@@ -314,6 +314,10 @@ enum Command {
         context_graph: String,
         #[arg(long)]
         name: Option<String>,
+        /// Local DKG agent that authors the companion KA. Defaults to the
+        /// binding author; the wallet signature remains authoritative.
+        #[arg(long)]
+        ka_author: Option<String>,
         #[command(flatten)]
         publish: PublishOptions,
     },
@@ -325,6 +329,9 @@ enum Command {
         context_graph: String,
         #[arg(long)]
         name: Option<String>,
+        /// Local DKG agent that authors the companion KA.
+        #[arg(long)]
+        ka_author: Option<String>,
         #[command(flatten)]
         publish: PublishOptions,
     },
@@ -1110,12 +1117,13 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             binding,
             context_graph,
             name,
+            ka_author,
             publish,
         } => {
             let binding: PqcKeyBinding = read_json(&binding)?;
             binding.validate_signed()?;
             let name = name.unwrap_or_else(|| default_key_binding_name(&binding.key_id));
-            let plan = CompanionPlan::from_quads(
+            let mut plan = CompanionPlan::from_quads(
                 &context_graph,
                 name,
                 binding.binding_hash()?,
@@ -1123,12 +1131,16 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 binding.author_address.clone(),
                 binding.quads()?,
             )?;
+            if let Some(author) = ka_author {
+                plan.author_address = normalize_address(&author, "kaAuthor")?;
+            }
             run_publish_plan(plan, publish)
         }
         Command::KeyBindingRevokePublish {
             revocation,
             context_graph,
             name,
+            ka_author,
             publish,
         } => {
             let revocation: PqcKeyRevocation = read_json(&revocation)?;
@@ -1136,7 +1148,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let name = name.unwrap_or_else(|| {
                 format!("{}-revoked", default_key_binding_name(&revocation.key_id))
             });
-            let plan = CompanionPlan::from_quads(
+            let mut plan = CompanionPlan::from_quads(
                 &context_graph,
                 name,
                 revocation.revocation_hash()?,
@@ -1144,6 +1156,9 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 revocation.author_address.clone(),
                 revocation.quads()?,
             )?;
+            if let Some(author) = ka_author {
+                plan.author_address = normalize_address(&author, "kaAuthor")?;
+            }
             run_publish_plan(plan, publish)
         }
         Command::Profiles => {
