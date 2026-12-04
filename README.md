@@ -382,7 +382,8 @@ imprint, checks the nonce, and cross-checks the metadata hashes:
 
 ```powershell
 cargo run -- bundle-timestamp-verify --bundle .\bundle.json `
-  --tsr .\bundle.tsr --meta .\bundle.tsr.json
+  --tsr .\bundle.tsr --meta .\bundle.tsr.json `
+  --tsa-ca .\tsa-ca.pem
 ```
 
 Security properties and limits:
@@ -392,10 +393,13 @@ Security properties and limits:
 - Plaintext TSA URLs are rejected except for `127.0.0.1`, `::1` and
   `localhost` test servers. Remote TSAs must use HTTPS.
 - The client does not attach the DKG proxy mTLS identity to TSA traffic.
-- The CMS signature of the token and the TSA certificate chain are **not**
-  verified locally. Keep the `.tsr` and validate it with
-  `openssl ts -verify -in bundle.tsr -data bundle.json -CAfile <tsa-ca.pem>`
-  when a trusted TSA chain is required.
+- Without `--tsa-ca`, the CMS token signature and TSA certificate chain are
+  **not** verified; the command checks the granted status, message imprint,
+  nonce and metadata hashes.
+- With `--tsa-ca <pem>`, the command runs `openssl ts -verify` and fails if
+  the token signature or TSA chain is invalid. Use `--openssl-bin` when
+  OpenSSL is not on `PATH`. The raw `.tsr` can also be verified later with
+  `openssl ts -verify -in bundle.tsr -data bundle.json -CAfile <tsa-ca.pem>`.
 
 ## Publishing the companion KA
 
