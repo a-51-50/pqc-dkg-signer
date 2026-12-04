@@ -598,7 +598,8 @@ recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
 DKG quad generation, printable evidence report rendering and HTML escaping,
 portable evidence pack manifests, raw bundle file hashes and timestamp binding,
 RFC 3161 request DER, granted/rejected reply parsing, imprint and nonce binding,
-a loopback TSA HTTP round-trip, NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer vectors,
-RustCrypto and PQClean cross-implementation interop, an HTTPS/mTLS proxy client
-handshake over X25519MLKEM768, mock DKG lifecycle publishing, async publisher job
-polling and oversized/invalid inputs.
+a loopback TSA HTTP round-trip, real OpenSSL `ts` request/token interoperability
+(skipped when `openssl` is absent), NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer
+vectors, RustCrypto and PQClean cross-implementation interop, an HTTPS/mTLS
+proxy client handshake over X25519MLKEM768, mock DKG lifecycle publishing, async
+publisher job polling and oversized/invalid inputs.
