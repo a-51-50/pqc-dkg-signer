@@ -129,6 +129,16 @@ cargo run -- bundle-publish --bundle .\bundle.json --trust .\trust.json `
   --context-graph "cg:evidence" --stage-only
 ```
 
+For DKG async publishing, use `--publish-async`; the command starts
+`vm/publish-async`, extracts the job id and polls `/api/publisher/job` until the
+job reaches `finalized` (or fails):
+
+```powershell
+cargo run -- bundle-publish --bundle .\bundle.json --trust .\trust.json `
+  --context-graph "cg:evidence" --publish-async `
+  --poll-interval-secs 2 --wait-timeout-secs 300
+```
+
 A failed status or malformed response stops the sequence and reports the
 failing route.
 
@@ -234,5 +244,5 @@ The test suite covers happy path, tampered Merkle root/digest/metadata, profile
 tamper, key substitution, wrong author, expiry, revoked key, missing trust store,
 encrypted key round-trip, wrong passphrase, key-file tamper, canonical-byte
 stability, trust-store upsert/revoke, evidence-bundle round-trip/tamper,
-companion DKG quad generation, mock DKG lifecycle publishing and
-oversized/invalid inputs.
+companion DKG quad generation, mock DKG lifecycle publishing, async publisher
+job polling and oversized/invalid inputs.
