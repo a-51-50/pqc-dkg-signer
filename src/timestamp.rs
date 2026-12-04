@@ -302,10 +302,13 @@ impl TimestampClient {
             }
             reply.extend_from_slice(&chunk);
         }
-        if !content_type
-            .to_ascii_lowercase()
-            .starts_with(TIMESTAMP_REPLY_CONTENT_TYPE)
-        {
+        let media_type = content_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if media_type != TIMESTAMP_REPLY_CONTENT_TYPE {
             return Err(SignerError::Timestamp(format!(
                 "unexpected TSA content type: {content_type:?}"
             )));

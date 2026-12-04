@@ -109,6 +109,7 @@ pub fn verify_evidence_pack(
     let mut errors = Vec::new();
     let mut files_checked = 0;
     let mut has_bundle = false;
+    let mut seen_names = std::collections::HashSet::new();
     for entry in files {
         let Some(name) = entry.get("name").and_then(Value::as_str) else {
             errors.push("manifest file entry has no name".to_string());
@@ -116,6 +117,10 @@ pub fn verify_evidence_pack(
         };
         if !safe_pack_name(name) {
             errors.push(format!("unsafe pack file name: {name:?}"));
+            continue;
+        }
+        if !seen_names.insert(name.to_string()) {
+            errors.push(format!("duplicate pack file name: {name:?}"));
             continue;
         }
         if name == "bundle.json" {

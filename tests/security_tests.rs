@@ -270,6 +270,8 @@ fn key_rekey_preserves_key_id_and_rotates_passphrase() {
     assert_ne!(std::fs::read(&out).unwrap(), source_bytes);
 
     assert!(KeyFile::rekey(&source, &source, "old passphrase", "new passphrase").is_err());
+    let alias = dir.path().join(".").join("old.bin");
+    assert!(KeyFile::rekey(&source, &alias, "old passphrase", "new passphrase").is_err());
     assert!(KeyFile::rekey(
         &source,
         &dir.path().join("same.bin"),
@@ -1057,6 +1059,9 @@ fn evidence_pack_writes_manifest_and_hashes() {
     manifest_value["files"].as_array_mut().expect("files").push(
         json!({"name": "../escape", "sha256": format!("sha256:{}", "00".repeat(32)), "bytes": 0}),
     );
+    manifest_value["files"].as_array_mut().expect("files").push(
+        json!({"name": "proof.json", "sha256": format!("sha256:{}", "00".repeat(32)), "bytes": 0}),
+    );
     std::fs::write(
         &pack.manifest,
         serde_json::to_vec_pretty(&manifest_value).expect("manifest JSON"),
@@ -1069,4 +1074,8 @@ fn evidence_pack_writes_manifest_and_hashes() {
         .errors
         .iter()
         .any(|error| error.contains("unsafe pack file name")));
+    assert!(traversal
+        .errors
+        .iter()
+        .any(|error| error.contains("duplicate pack file name")));
 }

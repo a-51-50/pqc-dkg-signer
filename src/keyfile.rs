@@ -6,7 +6,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use rand_core::{OsRng, RngCore};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8; 8] = b"DKGKEY01";
@@ -123,7 +123,7 @@ impl KeyFile {
         old_passphrase: &str,
         new_passphrase: &str,
     ) -> Result<PqcKeyPair> {
-        if source == out {
+        if same_file(source, out) {
             return Err(SignerError::KeyFile(
                 "source and destination are the same; rekey to a new file".to_string(),
             ));
@@ -155,6 +155,25 @@ impl KeyFile {
         }
         Ok(keypair)
     }
+}
+
+/// Compares paths by their canonical parent plus file name, so `key.bin` and
+/// `.\key.bin` cannot bypass the source/destination check when the destination
+/// does not exist yet.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (normalized_path(a), normalized_path(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+fn normalized_path(path: &Path) -> Option<PathBuf> {
+    let file_name = path.file_name()?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Some(fs::canonicalize(parent).ok()?.join(file_name))
 }
 
 #[cfg(unix)]
