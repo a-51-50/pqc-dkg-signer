@@ -175,6 +175,67 @@ and `bundle-verify-online` passed with the fetched binding. A revocation dated
 after the proof returned `revokedBeforeProof: false` and PASS, preserving
 historical validity.
 
+## Independent DKG verification
+
+`dkg-verify` does not trust the seal it is given. It recomputes DKG V10's
+structured Merkle root from the KA's quads and recovers the DKG author from the
+compact EIP-712 signature stored in the `_meta` seal.
+
+```powershell
+# Print the AuthorAttestation typed data and digest for a finalize response
+cargo run -- dkg-digest --seal .\seal.json --typed-data .\author-typed-data.json
+
+# Offline: quads from wm/quads, an SWM export or a store dump
+cargo run -- dkg-verify --seal .\seal.json --quads .\quads.json `
+  --author-r 0x<32-byte-r> --author-vs 0x<32-byte-EIP-2098-vs>
+```
+
+V10 root construction, matching the node and the on-chain verifier:
+
+```text
+leaf       = keccak256("subject predicate object .")   // graph excluded
+publicRoot = sort leaves bytewise -> dedupe -> duplicate last if odd
+             -> keccak256(left || right) until one root
+private    = empty ? keccak256("DKG_NO_PRIVATE_DATA_V10") : private tree root
+root       = keccak256(publicRoot || privateDataHash)
+```
+
+The author attestation is:
+
+```text
+domain: KnowledgeAssetsLifecycle / 3.0.0 / chainId / KAv10 address
+type:   AuthorAttestation(bytes32 merkleRoot, address authorAddress,
+                          uint8 schemeVersion, uint256 reservedKaId)
+sig:    compact (r, vs), vs is EIP-2098 (top bit of s carries parity)
+```
+
+`dkg-verify-online` resolves the KA's `assertionGraph` from the DKG metadata
+endpoint, fetches the SWM quads, and reads `authorAttestationR/VS` from the
+`_meta` seal:
+
+```powershell
+cargo run -- dkg-verify-online --seal .\seal.json `
+  --context-graph "cg:evidence" --proxy http://127.0.0.1:8900
+```
+
+If `--author-r/--author-vs` are supplied, the `_meta` fetch is skipped; quads are
+still fetched. The online path needs a node whose context-graph read authority
+and chain metadata are healthy. A local mock-chain node can return
+`CONTEXT_GRAPH_READ_AUTHORITY_UNAVAILABLE` after a restart until the context
+graph is re-registered; the offline path remains available.
+
+Live validation on a local DKG V10 node: the 8-quad wallet-binding KA
+`pqc-keybinding-live-1` produced finalize root
+`0x572e88143e9b162768fb72d49c06551c2860db3d7cff2d75813a53efe694cdad`.
+Recomputing from its stored SWM quads matched that root, the computed
+`eip712Digest` matched `0xd548b47a...`, and the compact seal signature recovered
+the node author `0x328a9eea0369c8f0f6e7a82c3aaa84d22031de4f`.
+
+Current limits: private subtrees must be supplied with `--private-root`; the
+verifier expects DKG-canonical N-Triples terms (the node's own store output) and
+does not reimplement the full XSD value-space canonicalizer; the on-chain
+KAv10 event, UAL owner and NFT ownership checks are not implemented yet.
+
 ## Companion evidence bundle
 
 `EvidenceBundle` is the presentation artifact for the companion proof Knowledge
@@ -361,5 +422,7 @@ encrypted key round-trip, wrong passphrase, key-file tamper, canonical-byte
 stability, trust-store upsert/revoke, evidence-bundle round-trip/tamper,
 wallet-signed EIP-712 bindings (including a digest vector generated with
 ethers v6), binding tamper/author mismatch, signed revocation, DKG binding and
-revocation lookup, companion DKG quad generation, mock DKG lifecycle publishing,
-async publisher job polling and oversized/invalid inputs.
+revocation lookup, V10 Merkle root vectors, AuthorAttestation digest and compact
+signature recovery, SWM quad and `_meta` seal fetch, companion DKG quad
+generation, mock DKG lifecycle publishing, async publisher job polling and
+oversized/invalid inputs.
