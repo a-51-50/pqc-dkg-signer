@@ -493,6 +493,11 @@ fixture provenance and filter are documented in `tests/fixtures/README.md`.
 verified by RustCrypto, and RustCrypto signatures verified by fips204 under the
 DKG context string.
 
+With `--features slh-dsa-128s`, `tests/acvp_slh_dsa.rs` runs NIST ACVP
+SLH-DSA-SHA2-128s key-generation and signature-verification vectors (including
+malformed signatures). Signing vectors are skipped because 128s signing is
+intentionally slow.
+
 The test suite covers happy path, tampered Merkle root/digest/metadata, profile
 tamper, key substitution, wrong author, expiry, revoked key, missing trust store,
 encrypted key round-trip, wrong passphrase, key-file tamper, canonical-byte

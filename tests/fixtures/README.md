@@ -14,3 +14,10 @@
   `tcId`; hex strings are unchanged
 
 The fixture is test data only. NIST does not endorse this project.
+
+`acvp_slh_dsa_128s.json` is the corresponding filtered subset for
+`SLH-DSA-SHA2-128s`: 5 key-generation cases and all 14 external/pure
+verification cases (2 pass, 12 reject, including malformed signatures). SLH-DSA
+signing vectors are intentionally omitted because 128s signing is very slow and
+the profile is optional.
+
