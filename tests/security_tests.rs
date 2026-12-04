@@ -253,6 +253,40 @@ fn key_file_roundtrip_and_wrong_passphrase() {
 }
 
 #[test]
+fn key_rekey_preserves_key_id_and_rotates_passphrase() {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("old.bin");
+    let out = dir.path().join("new.bin");
+    KeyFile::save(&source, &keypair, "old passphrase").unwrap();
+    let source_bytes = std::fs::read(&source).unwrap();
+
+    let rekeyed = KeyFile::rekey(&source, &out, "old passphrase", "new passphrase").unwrap();
+    assert_eq!(rekeyed.key_id(), keypair.key_id());
+    assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+    assert!(KeyFile::load(&out, "old passphrase").is_err());
+    let loaded = KeyFile::load(&out, "new passphrase").unwrap();
+    assert_eq!(loaded.key_id(), keypair.key_id());
+    assert_ne!(std::fs::read(&out).unwrap(), source_bytes);
+
+    assert!(KeyFile::rekey(&source, &source, "old passphrase", "new passphrase").is_err());
+    assert!(KeyFile::rekey(
+        &source,
+        &dir.path().join("same.bin"),
+        "old passphrase",
+        "old passphrase"
+    )
+    .is_err());
+    assert!(KeyFile::rekey(
+        &source,
+        &dir.path().join("wrong.bin"),
+        "wrong passphrase",
+        "new passphrase"
+    )
+    .is_err());
+}
+
+#[test]
 fn key_file_tamper_fails() {
     let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
     let dir = tempfile::tempdir().unwrap();

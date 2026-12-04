@@ -113,6 +113,48 @@ impl KeyFile {
         let parsed = parse_header(&bytes)?;
         Ok((parsed.profile, parsed.public_key.to_vec()))
     }
+
+    /// Re-encrypts an existing key under a new passphrase without changing the
+    /// key pair or its key ID. The source file is left untouched; callers must
+    /// remove it after verifying the new file.
+    pub fn rekey(
+        source: &Path,
+        out: &Path,
+        old_passphrase: &str,
+        new_passphrase: &str,
+    ) -> Result<PqcKeyPair> {
+        if source == out {
+            return Err(SignerError::KeyFile(
+                "source and destination are the same; rekey to a new file".to_string(),
+            ));
+        }
+        if new_passphrase.is_empty() {
+            return Err(SignerError::KeyFile(
+                "new passphrase must not be empty".to_string(),
+            ));
+        }
+        if old_passphrase == new_passphrase {
+            return Err(SignerError::KeyFile(
+                "new passphrase must differ from the old passphrase".to_string(),
+            ));
+        }
+        let keypair = Self::load(source, old_passphrase)?;
+        Self::save(out, &keypair, new_passphrase)?;
+        let reloaded = match Self::load(out, new_passphrase) {
+            Ok(reloaded) => reloaded,
+            Err(error) => {
+                let _ = fs::remove_file(out);
+                return Err(error);
+            }
+        };
+        if reloaded.key_id() != keypair.key_id() {
+            let _ = fs::remove_file(out);
+            return Err(SignerError::KeyFile(
+                "rekeyed file did not preserve the key ID".to_string(),
+            ));
+        }
+        Ok(keypair)
+    }
 }
 
 #[cfg(unix)]

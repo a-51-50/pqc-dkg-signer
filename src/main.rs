@@ -50,6 +50,20 @@ enum Command {
         #[arg(long)]
         key: PathBuf,
     },
+    /// Re-encrypt a key file under a new passphrase without changing its key ID.
+    KeyRekey {
+        #[arg(long)]
+        key: PathBuf,
+        /// Destination for the re-encrypted key; must differ from --key.
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, env = "DKG_PQC_PASSPHRASE", hide_env_values = true)]
+        passphrase: Option<String>,
+        #[arg(long, env = "DKG_PQC_NEW_PASSPHRASE", hide_env_values = true)]
+        new_passphrase: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
     /// Sign a DKG finalize response into a detached PQC seal attestation.
     Sign {
         #[arg(long)]
@@ -615,6 +629,38 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let (profile, public_key) = KeyFile::read_public(&key)?;
             println!("profile: {}", profile.as_str());
             println!("keyId: {}", key_id_for(profile, &public_key));
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyRekey {
+            key,
+            out,
+            passphrase,
+            new_passphrase,
+            force,
+        } => {
+            if key == out {
+                return Err("--out must differ from --key; rekey to a new file".into());
+            }
+            if out.exists() && !force {
+                return Err(format!(
+                    "{} already exists; pass --force to overwrite",
+                    out.display()
+                )
+                .into());
+            }
+            let old_passphrase = required_passphrase(passphrase)?;
+            let new_passphrase = match new_passphrase {
+                Some(value) if !value.is_empty() => value,
+                _ => return Err("new passphrase is required; set DKG_PQC_NEW_PASSPHRASE".into()),
+            };
+            let keypair = KeyFile::rekey(&key, &out, &old_passphrase, &new_passphrase)?;
+            println!("profile: {}", keypair.profile().as_str());
+            println!("keyId: {}", keypair.key_id());
+            println!("keyFile: {}", out.display());
+            println!(
+                "oldKeyFile: {} (remove it after verifying the new file)",
+                key.display()
+            );
             Ok(ExitCode::SUCCESS)
         }
         Command::Sign {
