@@ -156,6 +156,7 @@ async fn query_quads(
 fn parse_quads(body: &Value) -> Result<Vec<(String, String)>> {
     let bindings = body
         .get("bindings")
+        .or_else(|| body.pointer("/result/bindings"))
         .or_else(|| body.pointer("/results/bindings"))
         .and_then(Value::as_array)
         .ok_or_else(|| SignerError::Dkg("DKG query returned no bindings array".to_string()))?;
@@ -234,8 +235,10 @@ mod tests {
     #[test]
     fn parses_plain_and_structured_sparql_bindings() {
         let plain = json!({
-            "type": "bindings",
-            "bindings": [{"p": "http://dkg.io/ontology/pqcKeyBinding", "o": "\"{\\\"a\\\":1}\""}]
+            "result": {
+                "type": "bindings",
+                "bindings": [{"p": "http://dkg.io/ontology/pqcKeyBinding", "o": "\"{\\\"a\\\":1}\""}]
+            }
         });
         let quads = parse_quads(&plain).unwrap();
         assert_eq!(quads[0].0, "http://dkg.io/ontology/pqcKeyBinding");
