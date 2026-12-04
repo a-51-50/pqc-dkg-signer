@@ -35,3 +35,9 @@ name = "key_binding"
 path = "fuzz_targets/key_binding.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "timestamp_reply"
+path = "fuzz_targets/timestamp_reply.rs"
+test = false
+doc = false
