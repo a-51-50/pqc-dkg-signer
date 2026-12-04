@@ -328,16 +328,22 @@ artifacts, the printable report and a SHA-256 manifest:
 
 ```powershell
 cargo run -- bundle-pack --bundle .\bundle.json --trust .\trust.json `
-  --tsr .\bundle.tsr --out-dir .\evidence-pack
+  --tsr .\bundle.tsr --key .\keys\author-2026.bin --out-dir .\evidence-pack
 ```
 
 The pack contains the exact input `bundle.json` bytes, `seal.json`,
 `proof.json`, `key-binding.json` (when embedded), `trust-store.json` (when
 supplied), `timestamp.tsr` + `timestamp.json` (when `--tsr` is supplied),
-`evidence-report.html`, `README.txt` and `manifest.json`. The manifest records
-the canonical bundle hash, the raw `bundle.json` SHA-256, the verification
-verdict, the timestamp summary and every file hash. It is an integrity aid, not
-a signature.
+`evidence-report.html`, `README.txt`, `manifest.json` and, when `--key` is
+supplied, `manifest.sig.json`. The manifest records the canonical bundle hash,
+the raw `bundle.json` SHA-256, the verification verdict, the timestamp summary
+and every file hash.
+
+`--key` signs the exact manifest bytes with the author's PQC key (passphrase from
+`DKG_PQC_PASSPHRASE`). The key must match the bundle proof key ID. The detached
+signature is written to `manifest.sig.json` and is not itself listed in the
+manifest; it signs the manifest. Without `--key`, the manifest remains an
+integrity aid, not a signature.
 
 When `--tsr` is supplied, the pack verifies the timestamp against the exact
 `bundle.json` bytes before writing anything: the TSA must be granted, the
@@ -345,23 +351,27 @@ message imprint and nonce must match, and the metadata hashes must match the
 reply. `--timestamp-meta` defaults to `<tsr>.json`.
 
 An invalid bundle still produces a pack with a `FAIL` verdict and exits `2`;
-an invalid timestamp aborts the pack. Use `--force` to overwrite an existing
-pack.
+an invalid timestamp or a signing key that does not match the proof aborts the
+pack. Use `--force` to overwrite an existing pack.
 
 Recipients verify the whole pack against its manifest, the embedded bundle and
 the optional timestamp:
 
 ```powershell
-cargo run -- bundle-pack-verify --dir .\evidence-pack --trust .\trust.json
+cargo run -- bundle-pack-verify --dir .\evidence-pack --trust .\trust.json `
+  --require-manifest-signature
 ```
 
-The command rejects unsafe manifest paths, symlinks, size or SHA-256 mismatches,
-a canonical bundle hash mismatch, an invalid bundle proof/binding and a
-timestamp that no longer covers `bundle.json`. It exits `2` on failure. Pass
-`--allow-unbound` only for integrity-only checks and `--json` for machine output.
-The manifest itself is not signed; an attacker who can rewrite every file can
-make the manifest consistent. The bundle proof, wallet binding and timestamp
-token remain authoritative.
+The command rejects unsafe manifest paths, symlinks, duplicate names, size or
+SHA-256 mismatches, a canonical bundle hash mismatch, an invalid bundle
+proof/binding and a timestamp that no longer covers `bundle.json`. When
+`manifest.sig.json` exists, it verifies the PQC signature and requires the
+signing key ID, profile and public key to match the bundle proof. With
+`--require-manifest-signature`, a missing signature fails the pack. It exits `2`
+on failure. Pass `--allow-unbound` only for integrity-only checks and `--json`
+for machine output. Without a manifest signature, an attacker who can rewrite
+every file can make the manifest consistent; the bundle proof, wallet binding
+and timestamp token remain authoritative.
 
 ## RFC 3161 timestamps
 
@@ -635,7 +645,8 @@ recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
 `KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
 DKG quad generation, printable evidence report rendering and HTML escaping,
 portable evidence pack manifests, raw bundle file hashes and timestamp binding,
-pack-wide hash/path verification with tamper rejection, RFC 3161 request DER,
+pack-wide hash/path verification with tamper rejection, detached PQC manifest
+signatures and key-ID binding, RFC 3161 request DER,
 granted/rejected reply parsing, imprint and nonce binding,
 a loopback TSA HTTP round-trip, real OpenSSL `ts` request/token interoperability
 (skipped when `openssl` is absent), NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer

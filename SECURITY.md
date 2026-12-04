@@ -27,6 +27,9 @@ Include:
   profile, key id, public key, timestamps and nonce.
 - Verification is fail-closed: a missing binding, revoked key, expired proof,
   digest mismatch or malformed input is never "probably valid".
+- `bundle-pack --key` can sign the exact manifest bytes with the author's PQC
+  key; `bundle-pack-verify` requires the manifest signing key to match the
+  bundle proof when a signature is present.
 - Wallet bindings use a dedicated EIP-712 domain; the digest is locked to an
   ethers v6 test vector. Compact author signatures use EIP-2098 `(r, vs)`.
 - DKG verification recomputes the V10 structured Merkle root and recovers the
