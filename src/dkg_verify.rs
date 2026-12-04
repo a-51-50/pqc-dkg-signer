@@ -443,6 +443,69 @@ mod tests {
     }
 
     #[test]
+    fn public_root_is_order_and_duplicate_invariant() {
+        let quads = vec![
+            DkgQuadTerms {
+                subject: "urn:a".to_string(),
+                predicate: "urn:p".to_string(),
+                object: "\"one\"".to_string(),
+            },
+            DkgQuadTerms {
+                subject: "urn:b".to_string(),
+                predicate: "urn:p".to_string(),
+                object: "\"two\"".to_string(),
+            },
+            DkgQuadTerms {
+                subject: "urn:c".to_string(),
+                predicate: "urn:q".to_string(),
+                object: "\"three\"".to_string(),
+            },
+            DkgQuadTerms {
+                subject: "urn:a".to_string(),
+                predicate: "urn:p".to_string(),
+                object: "\"one\"".to_string(),
+            },
+        ];
+        let root = public_merkle_root_v10(&quads).unwrap();
+        let mut reversed = quads.clone();
+        reversed.reverse();
+        assert_eq!(public_merkle_root_v10(&reversed).unwrap(), root);
+        let mut rotated = quads.clone();
+        rotated.rotate_left(2);
+        assert_eq!(public_merkle_root_v10(&rotated).unwrap(), root);
+        let mut duplicated = quads.clone();
+        duplicated.extend(quads.iter().cloned());
+        assert_eq!(public_merkle_root_v10(&duplicated).unwrap(), root);
+        assert_ne!(
+            public_merkle_root_v10(&quads[..2]).unwrap(),
+            root,
+            "dropping a distinct leaf must change the root"
+        );
+    }
+
+    #[test]
+    fn decimal_words_cover_uint256_boundaries() {
+        assert_eq!(decimal_word("0").unwrap(), [0u8; 32]);
+        let one = decimal_word("1").unwrap();
+        assert_eq!(one[31], 1);
+        assert!(one[..31].iter().all(|byte| *byte == 0));
+
+        let u128_max = decimal_word("340282366920938463463374607431768211455").unwrap();
+        assert!(u128_max[..16].iter().all(|byte| *byte == 0));
+        assert!(u128_max[16..].iter().all(|byte| *byte == 0xff));
+
+        let uint256_max = decimal_word(
+            "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+        )
+        .unwrap();
+        assert!(uint256_max.iter().all(|byte| *byte == 0xff));
+        assert!(decimal_word(
+            "115792089237316195423570985008687907853269984665640564039457584007913129639936"
+        )
+        .is_err());
+    }
+
+    #[test]
     fn multi_leaf_tree_matches_dkg_shape() {
         // Leaves are sorted and deduplicated before pair hashing; this vector
         // was generated with ethers v6 keccak256 over the same three lines and
