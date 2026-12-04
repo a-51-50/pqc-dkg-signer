@@ -133,10 +133,7 @@ async fn query_dkg(
     }
     let base = config.base_url.as_str().trim_end_matches('/');
     let url = format!("{base}/api/query");
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout)
-        .build()
-        .map_err(|error| SignerError::Dkg(format!("HTTP client: {error}")))?;
+    let client = crate::http_client::build_proxy_http_client(config.timeout)?;
     let mut payload = json!({
         "sparql": sparql,
         "contextGraphId": context_graph_id,
@@ -191,10 +188,7 @@ async fn fetch_assertion_graph(
 }
 
 async fn http_get_json(config: &RemoteConfig, url: &str) -> Result<Value> {
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout)
-        .build()
-        .map_err(|error| SignerError::Dkg(format!("HTTP client: {error}")))?;
+    let client = crate::http_client::build_proxy_http_client(config.timeout)?;
     let mut request = client.get(url);
     if let Some(token) = &config.proxy_token {
         request = request.header("x-pqc-proxy-token", token.as_str());

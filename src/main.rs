@@ -1800,8 +1800,8 @@ fn run_publish_plan(
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let proxy_url =
         Url::parse(&options.proxy).map_err(|error| format!("invalid proxy URL: {error}"))?;
-    if proxy_url.scheme() != "http" {
-        return Err("companion publish requires the local http:// proxy URL".into());
+    if proxy_url.scheme() != "http" && proxy_url.scheme() != "https" {
+        return Err("companion publish requires an http:// or https:// proxy URL".into());
     }
     if !(1..=600).contains(&options.timeout_secs) {
         return Err("timeout_secs must be between 1 and 600".into());

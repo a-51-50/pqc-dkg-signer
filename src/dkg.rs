@@ -198,10 +198,9 @@ pub async fn publish_plan(plan: &CompanionPlan, config: &PublishConfig) -> Resul
 }
 
 pub async fn publish_bundle(plan: &CompanionPlan, config: &PublishConfig) -> Result<PublishReport> {
-    if config.base_url.scheme() != "http" {
+    if config.base_url.scheme() != "http" && config.base_url.scheme() != "https" {
         return Err(SignerError::Dkg(
-            "companion publish expects the local HTTP proxy URL, not a direct HTTPS DKG URL"
-                .to_string(),
+            "companion publish expects an http:// or https:// proxy URL".to_string(),
         ));
     }
     let urls = plan.urls(config.base_url.as_str());
@@ -318,10 +317,7 @@ async fn publish_async_with_client(
 }
 
 fn build_client(config: &PublishConfig) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(config.timeout)
-        .build()
-        .map_err(|error| SignerError::Dkg(format!("HTTP client: {error}")))
+    crate::http_client::build_proxy_http_client(config.timeout)
 }
 
 fn proxy_token(config: &PublishConfig) -> Option<&str> {
