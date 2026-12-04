@@ -24,6 +24,7 @@ pub struct CompanionPlan {
     pub ka_name: String,
     pub bundle_hash: String,
     pub subject: String,
+    pub author_address: String,
     pub quads: Vec<DkgQuad>,
 }
 
@@ -73,6 +74,7 @@ impl CompanionPlan {
             ka_name,
             bundle_hash,
             subject,
+            author_address: bundle.data.author_address.clone(),
             quads,
         })
     }
@@ -104,6 +106,7 @@ pub struct PublishConfig {
     pub base_url: Url,
     pub proxy_token: Option<Zeroizing<String>>,
     pub timeout: Duration,
+    pub stage_only: bool,
 }
 
 impl std::fmt::Debug for PublishConfig {
@@ -115,6 +118,7 @@ impl std::fmt::Debug for PublishConfig {
                 &self.proxy_token.as_ref().map(|_| "<redacted>"),
             )
             .field("timeout", &self.timeout)
+            .field("stage_only", &self.stage_only)
             .finish()
     }
 }
@@ -125,6 +129,7 @@ pub struct PublishReport {
     pub ka_name: String,
     pub bundle_hash: String,
     pub subject: String,
+    pub stage_only: bool,
     pub create: Value,
     pub write: Value,
     pub finalize: Value,
@@ -173,7 +178,10 @@ pub async fn publish_bundle(plan: &CompanionPlan, config: &PublishConfig) -> Res
         &client,
         &urls.finalize,
         token,
-        &json!({ "contextGraphId": plan.context_graph_id }),
+        &json!({
+            "contextGraphId": plan.context_graph_id,
+            "authorAgentAddress": plan.author_address,
+        }),
     )
     .await?;
 
@@ -188,18 +196,23 @@ pub async fn publish_bundle(plan: &CompanionPlan, config: &PublishConfig) -> Res
     )
     .await?;
 
-    let publish = post_json(
-        &client,
-        &urls.publish,
-        token,
-        &json!({ "contextGraphId": plan.context_graph_id }),
-    )
-    .await?;
+    let publish = if config.stage_only {
+        Value::Null
+    } else {
+        post_json(
+            &client,
+            &urls.publish,
+            token,
+            &json!({ "contextGraphId": plan.context_graph_id }),
+        )
+        .await?
+    };
 
     Ok(PublishReport {
         ka_name: plan.ka_name.clone(),
         bundle_hash: plan.bundle_hash.clone(),
         subject: plan.subject.clone(),
+        stage_only: config.stage_only,
         create,
         write,
         finalize,
