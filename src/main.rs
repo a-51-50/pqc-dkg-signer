@@ -352,6 +352,11 @@ enum Command {
         /// Timestamp metadata; defaults to `<tsr>.json`.
         #[arg(long)]
         timestamp_meta: Option<PathBuf>,
+        /// PQC key used to sign manifest.json.
+        #[arg(long)]
+        key: Option<PathBuf>,
+        #[arg(long, env = "DKG_PQC_PASSPHRASE", hide_env_values = true)]
+        passphrase: Option<String>,
         #[arg(long)]
         out_dir: PathBuf,
         #[arg(long)]
@@ -401,6 +406,9 @@ enum Command {
         author: Option<String>,
         #[arg(long)]
         allow_unbound: bool,
+        /// Fail if manifest.sig.json is missing.
+        #[arg(long)]
+        require_manifest_signature: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1325,6 +1333,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             allow_unbound,
             tsr,
             timestamp_meta,
+            key,
+            passphrase,
             out_dir,
             force,
         } => {
@@ -1367,6 +1377,18 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 reply: reply.as_slice(),
                 metadata: meta,
             });
+            let signing_key = match key {
+                Some(path) => {
+                    let passphrase = required_passphrase(passphrase)?;
+                    Some(KeyFile::load(&path, &passphrase)?)
+                }
+                None => {
+                    if passphrase.is_some() {
+                        return Err("--passphrase requires --key".into());
+                    }
+                    None
+                }
+            };
             let policy = VerificationPolicy {
                 expected_author: author,
                 require_key_binding: !allow_unbound,
@@ -1379,6 +1401,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 &report,
                 trust_store.as_ref(),
                 timestamp,
+                signing_key.as_ref(),
                 &out_dir,
                 force,
             )?;
@@ -1387,6 +1410,10 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             println!("files: {}", pack.files.len());
             println!("valid: {}", pack.valid);
             println!("timestamp: {}", pack.timestamp);
+            println!("manifestSigned: {}", pack.manifest_signed);
+            if let Some(key_id) = &pack.manifest_key_id {
+                println!("manifestKeyId: {key_id}");
+            }
             for error in &pack.errors {
                 println!("error: {error}");
             }
@@ -1401,6 +1428,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             trust,
             author,
             allow_unbound,
+            require_manifest_signature,
             json,
         } => {
             let trust_store = match trust {
@@ -1412,7 +1440,12 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 require_key_binding: !allow_unbound,
                 ..VerificationPolicy::default()
             };
-            let report = verify_evidence_pack(&dir, &policy, trust_store.as_ref())?;
+            let report = verify_evidence_pack(
+                &dir,
+                &policy,
+                trust_store.as_ref(),
+                require_manifest_signature,
+            )?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -1421,6 +1454,10 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!("bundleFileSha256: {}", report.bundle_file_sha256);
                 println!("filesChecked: {}", report.files_checked);
                 println!("timestamp: {}", report.timestamp);
+                println!("manifestSigned: {}", report.manifest_signed);
+                if let Some(key_id) = &report.manifest_key_id {
+                    println!("manifestKeyId: {key_id}");
+                }
                 println!("valid: {}", report.valid);
                 for error in &report.errors {
                     println!("error: {error}");

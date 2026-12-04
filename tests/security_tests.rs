@@ -403,6 +403,11 @@ fn key_file_path_is_reported_by_key_id_helper() {
 }
 
 fn evidence_bundle() -> (EvidenceBundle, TrustStore) {
+    let (bundle, trust, _keypair) = evidence_bundle_with_key();
+    (bundle, trust)
+}
+
+fn evidence_bundle_with_key() -> (EvidenceBundle, TrustStore, PqcKeyPair) {
     let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
     let seal = seal();
     let proof = sign_seal(&seal, &keypair, &options()).unwrap();
@@ -422,7 +427,7 @@ fn evidence_bundle() -> (EvidenceBundle, TrustStore) {
         None,
     )
     .unwrap();
-    (bundle, trust)
+    (bundle, trust, keypair)
 }
 
 #[test]
@@ -1003,12 +1008,14 @@ fn evidence_pack_writes_manifest_and_hashes() {
         &report,
         Some(&trust),
         None,
+        None,
         dir.path(),
         false,
     )
     .expect("evidence pack");
     assert!(pack.valid);
     assert!(!pack.timestamp);
+    assert!(!pack.manifest_signed);
     assert!(pack.files.len() >= 6);
     for file in &pack.files {
         let bytes = std::fs::read(dir.path().join(&file.name)).expect("pack file");
@@ -1025,8 +1032,13 @@ fn evidence_pack_writes_manifest_and_hashes() {
     );
     assert!(manifest["timestamp"].is_null());
     assert!(manifest["files"].as_array().unwrap().len() >= 6);
-    let verified = verify_evidence_pack(dir.path(), &VerificationPolicy::default(), Some(&trust))
-        .expect("pack verification");
+    let verified = verify_evidence_pack(
+        dir.path(),
+        &VerificationPolicy::default(),
+        Some(&trust),
+        false,
+    )
+    .expect("pack verification");
     assert!(verified.valid, "{:?}", verified.errors);
     assert_eq!(verified.files_checked, pack.files.len());
     assert!(!verified.timestamp);
@@ -1034,8 +1046,13 @@ fn evidence_pack_writes_manifest_and_hashes() {
     let proof_path = dir.path().join("proof.json");
     let original_proof = std::fs::read(&proof_path).expect("proof");
     std::fs::write(&proof_path, b"{}").expect("tamper proof");
-    let tampered = verify_evidence_pack(dir.path(), &VerificationPolicy::default(), Some(&trust))
-        .expect("pack verification");
+    let tampered = verify_evidence_pack(
+        dir.path(),
+        &VerificationPolicy::default(),
+        Some(&trust),
+        false,
+    )
+    .expect("pack verification");
     assert!(!tampered.valid);
     assert!(tampered
         .errors
@@ -1048,6 +1065,7 @@ fn evidence_pack_writes_manifest_and_hashes() {
         &bundle_bytes,
         &report,
         Some(&trust),
+        None,
         None,
         dir.path(),
         false
@@ -1067,8 +1085,13 @@ fn evidence_pack_writes_manifest_and_hashes() {
         serde_json::to_vec_pretty(&manifest_value).expect("manifest JSON"),
     )
     .expect("write manifest");
-    let traversal = verify_evidence_pack(dir.path(), &VerificationPolicy::default(), Some(&trust))
-        .expect("pack verification");
+    let traversal = verify_evidence_pack(
+        dir.path(),
+        &VerificationPolicy::default(),
+        Some(&trust),
+        false,
+    )
+    .expect("pack verification");
     assert!(!traversal.valid);
     assert!(traversal
         .errors
@@ -1078,4 +1101,91 @@ fn evidence_pack_writes_manifest_and_hashes() {
         .errors
         .iter()
         .any(|error| error.contains("duplicate pack file name")));
+}
+
+#[test]
+fn evidence_pack_manifest_signature_detects_tampering() {
+    let (bundle, trust, keypair) = evidence_bundle_with_key();
+    let bundle_bytes = bundle.to_json_pretty().expect("bundle JSON").into_bytes();
+    let report = bundle.verify(&VerificationPolicy::default(), Some(&trust));
+    assert!(report.is_valid, "{:?}", report);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let pack = write_evidence_pack(
+        &bundle,
+        &bundle_bytes,
+        &report,
+        Some(&trust),
+        None,
+        Some(&keypair),
+        dir.path(),
+        false,
+    )
+    .expect("signed evidence pack");
+    assert!(pack.valid);
+    assert!(pack.manifest_signed);
+    assert_eq!(
+        pack.manifest_key_id.as_deref(),
+        Some(keypair.key_id().as_str())
+    );
+    assert!(dir.path().join("manifest.sig.json").is_file());
+
+    let verified = verify_evidence_pack(
+        dir.path(),
+        &VerificationPolicy::default(),
+        Some(&trust),
+        true,
+    )
+    .expect("signed pack verification");
+    assert!(verified.valid, "{:?}", verified.errors);
+    assert!(verified.manifest_signed);
+
+    let manifest_path = dir.path().join("manifest.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest")).expect("JSON");
+    manifest["verification"]["valid"] = json!(false);
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).expect("manifest JSON"),
+    )
+    .expect("tamper manifest");
+    let tampered = verify_evidence_pack(
+        dir.path(),
+        &VerificationPolicy::default(),
+        Some(&trust),
+        true,
+    )
+    .expect("tampered pack verification");
+    assert!(!tampered.valid);
+    assert!(tampered
+        .errors
+        .iter()
+        .any(|error| error.contains("manifest signature")));
+
+    std::fs::remove_file(dir.path().join("manifest.sig.json")).expect("remove signature");
+    let missing = verify_evidence_pack(
+        dir.path(),
+        &VerificationPolicy::default(),
+        Some(&trust),
+        true,
+    )
+    .expect("unsigned pack verification");
+    assert!(!missing.valid);
+    assert!(missing
+        .errors
+        .iter()
+        .any(|error| error.contains("manifest.sig.json is required")));
+
+    let other_dir = tempfile::tempdir().expect("temp dir");
+    let other_key = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    assert!(write_evidence_pack(
+        &bundle,
+        &bundle_bytes,
+        &report,
+        Some(&trust),
+        None,
+        Some(&other_key),
+        other_dir.path(),
+        false,
+    )
+    .is_err());
 }

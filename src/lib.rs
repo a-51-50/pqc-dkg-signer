@@ -53,8 +53,9 @@ pub use onchain::{
     verify_created_event, verify_onchain, CreatedEventReport, OnchainConfig, OnchainReport,
 };
 pub use pack::{
-    verify_evidence_pack, write_evidence_pack, PackFile, PackReport, PackTimestamp,
-    PackTimestampRef, PackVerifyReport, PACK_TYPE, PACK_VERSION,
+    sign_manifest, verify_evidence_pack, verify_manifest_signature, write_evidence_pack,
+    ManifestSignature, PackFile, PackReport, PackTimestamp, PackTimestampRef, PackVerifyReport,
+    MANIFEST_SIGNATURE_TYPE, MANIFEST_SIGNATURE_VERSION, PACK_TYPE, PACK_VERSION,
 };
 pub use remote::{
     fetch_author_signature, fetch_ka_quads, fetch_key_binding, fetch_key_revocation,
