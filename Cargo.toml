@@ -42,6 +42,7 @@ zeroize = { version = "1.8", features = ["derive"] }
 
 [dev-dependencies]
 axum = "0.8"
+ml-dsa = "0.1"
 tempfile = "3"
 
 [features]

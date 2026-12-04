@@ -488,6 +488,11 @@ cargo test --features slh-dsa-128s   # slow; exercises the SLH-DSA profile
 external/pure signatures, and positive+negative signature verification. The
 fixture provenance and filter are documented in `tests/fixtures/README.md`.
 
+`tests/cross_impl_mldsa.rs` interoperates with the independent RustCrypto
+`ml-dsa` crate: identical key generation from the same seed, fips204 signatures
+verified by RustCrypto, and RustCrypto signatures verified by fips204 under the
+DKG context string.
+
 The test suite covers happy path, tampered Merkle root/digest/metadata, profile
 tamper, key substitution, wrong author, expiry, revoked key, missing trust store,
 encrypted key round-trip, wrong passphrase, key-file tamper, canonical-byte
@@ -499,5 +504,6 @@ uint256 boundary encoding, AuthorAttestation digest and compact signature
 recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
 `KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
 DKG quad generation, printable evidence report rendering and HTML escaping,
-NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer vectors, mock DKG lifecycle publishing,
-async publisher job polling and oversized/invalid inputs.
+NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer vectors, RustCrypto cross-implementation
+interop, mock DKG lifecycle publishing, async publisher job polling and
+oversized/invalid inputs.
