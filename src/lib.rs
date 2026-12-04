@@ -17,6 +17,7 @@ pub mod keyfile;
 pub mod keys;
 pub mod onchain;
 pub mod remote;
+pub mod report;
 pub mod types;
 
 pub use binding::{
@@ -48,6 +49,7 @@ pub use remote::{
     fetch_author_signature, fetch_ka_quads, fetch_key_binding, fetch_key_revocation,
     ka_number_from_reserved, RemoteConfig,
 };
+pub use report::render_evidence_report;
 pub use types::{
     key_id_for, now_rfc3339, parse_rfc3339, supported_profiles, DkgSeal, PqcSealAttestation,
     Profile, SignOptions, TrustStore, TrustedKey, VerificationPolicy, VerificationReport,

@@ -2,12 +2,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pqc_dkg_signer::types::{encode_b64, hex32_bytes, normalize_address};
 use pqc_dkg_signer::{
     fetch_author_signature, fetch_ka_quads, fetch_key_binding, fetch_key_revocation,
-    ka_number_from_reserved, key_id_for, now_rfc3339, parse_rfc3339, publish_plan, sign_seal,
-    supported_profiles, verify_attestation, verify_created_event, verify_onchain, CompanionPlan,
-    DkgAuthorAttestation, DkgQuadTerms, DkgSeal, EvidenceBundle, KeyFile, OnchainConfig,
-    PqcKeyBinding, PqcKeyPair, PqcKeyRevocation, PqcSealAttestation, Profile, PublishConfig,
-    RemoteConfig, SignOptions, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy,
-    DEFAULT_PROXY_URL,
+    ka_number_from_reserved, key_id_for, now_rfc3339, parse_rfc3339, publish_plan,
+    render_evidence_report, sign_seal, supported_profiles, verify_attestation,
+    verify_created_event, verify_onchain, CompanionPlan, DkgAuthorAttestation, DkgQuadTerms,
+    DkgSeal, EvidenceBundle, KeyFile, OnchainConfig, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation,
+    PqcSealAttestation, Profile, PublishConfig, RemoteConfig, SignOptions, TrustSnapshot,
+    TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -305,6 +305,19 @@ enum Command {
         allow_unbound: bool,
         #[arg(long)]
         json: bool,
+    },
+    /// Render a printable HTML evidence report for a bundle.
+    BundleReport {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        trust: Option<PathBuf>,
+        #[arg(long)]
+        author: Option<String>,
+        #[arg(long)]
+        allow_unbound: bool,
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Verify a bundle against its wallet binding fetched from DKG shared memory.
     BundleVerifyOnline {
@@ -1153,6 +1166,35 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
                 println!("result: {}", if report.is_valid { "PASS" } else { "FAIL" });
             }
+            if report.is_valid {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Command::BundleReport {
+            bundle,
+            trust,
+            author,
+            allow_unbound,
+            out,
+        } => {
+            let bundle: EvidenceBundle = read_json(&bundle)?;
+            let trust_store = match trust {
+                Some(path) => Some(read_trust_store(&path)?),
+                None => None,
+            };
+            let policy = VerificationPolicy {
+                expected_author: author,
+                require_key_binding: !allow_unbound,
+                ..VerificationPolicy::default()
+            };
+            let report = bundle.verify(&policy, trust_store.as_ref());
+            let html = render_evidence_report(&bundle, &report, trust_store.as_ref())?;
+            fs::write(&out, html)?;
+            println!("report: {}", out.display());
+            println!("valid: {}", report.is_valid);
+            println!("bundleHash: {}", bundle.bundle_hash()?);
             if report.is_valid {
                 Ok(ExitCode::SUCCESS)
             } else {

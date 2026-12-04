@@ -4,9 +4,9 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use pqc_dkg_signer::{
-    key_id_for, publish_bundle, sign_seal, verify_attestation, CompanionPlan, DkgSeal,
-    EvidenceBundle, KeyFile, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation, Profile, PublishConfig,
-    SignOptions, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy,
+    key_id_for, publish_bundle, render_evidence_report, sign_seal, verify_attestation,
+    CompanionPlan, DkgSeal, EvidenceBundle, KeyFile, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation,
+    Profile, PublishConfig, SignOptions, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -936,4 +936,18 @@ fn with_key_binding_rejects_a_different_pqc_key() {
     let bundle = EvidenceBundle::new(seal, proof, None, None, None).unwrap();
     let error = bundle.with_key_binding(binding).unwrap_err().to_string();
     assert!(error.contains("keyId"), "{error}");
+}
+
+#[test]
+fn evidence_report_renders_and_escapes_html() {
+    let (mut bundle, trust) = evidence_bundle();
+    bundle.notes = Some("<script>alert('x')</script>".to_string());
+    let report = bundle.verify(&VerificationPolicy::default(), Some(&trust));
+    assert!(report.is_valid, "{:?}", report);
+    let html = render_evidence_report(&bundle, &report, Some(&trust)).unwrap();
+    assert!(html.contains("PASS"), "verdict missing");
+    assert!(html.contains(&bundle.bundle_hash().unwrap()));
+    assert!(html.contains("Wallet key binding") || bundle.key_binding.is_none());
+    assert!(!html.contains("<script>alert('x')</script>"));
+    assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
 }
