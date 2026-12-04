@@ -515,6 +515,10 @@ DKG context string.
 via `pqcrypto-mldsa`: PQClean signatures verify in fips204 and fips204
 signatures verify in PQClean, including tamper rejection.
 
+`fuzz/` contains cargo-fuzz targets for proof JSON, evidence bundles, Merkle
+terms and key bindings/revocations. See `fuzz/README.md` for the nightly
+`cargo +nightly fuzz run ...` commands.
+
 With `--features slh-dsa-128s`, `tests/acvp_slh_dsa.rs` runs NIST ACVP
 SLH-DSA-SHA2-128s key-generation and signature-verification vectors (including
 malformed signatures). Signing vectors are skipped because 128s signing is
