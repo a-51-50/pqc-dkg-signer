@@ -328,17 +328,25 @@ artifacts, the printable report and a SHA-256 manifest:
 
 ```powershell
 cargo run -- bundle-pack --bundle .\bundle.json --trust .\trust.json `
-  --out-dir .\evidence-pack
+  --tsr .\bundle.tsr --out-dir .\evidence-pack
 ```
 
-The pack contains `bundle.json`, `seal.json`, `proof.json`,
-`key-binding.json` (when embedded), `trust-store.json` (when supplied),
+The pack contains the exact input `bundle.json` bytes, `seal.json`,
+`proof.json`, `key-binding.json` (when embedded), `trust-store.json` (when
+supplied), `timestamp.tsr` + `timestamp.json` (when `--tsr` is supplied),
 `evidence-report.html`, `README.txt` and `manifest.json`. The manifest records
-the bundle hash, verification verdict and every file hash. It is an integrity
-aid, not a signature.
+the canonical bundle hash, the raw `bundle.json` SHA-256, the verification
+verdict, the timestamp summary and every file hash. It is an integrity aid, not
+a signature.
 
-An invalid bundle still produces a pack with a `FAIL` verdict and exits `2`.
-Use `--force` to overwrite an existing pack.
+When `--tsr` is supplied, the pack verifies the timestamp against the exact
+`bundle.json` bytes before writing anything: the TSA must be granted, the
+message imprint and nonce must match, and the metadata hashes must match the
+reply. `--timestamp-meta` defaults to `<tsr>.json`.
+
+An invalid bundle still produces a pack with a `FAIL` verdict and exits `2`;
+an invalid timestamp aborts the pack. Use `--force` to overwrite an existing
+pack.
 
 ## RFC 3161 timestamps
 
@@ -588,9 +596,9 @@ uint256 boundary encoding, AuthorAttestation digest and compact signature
 recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
 `KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
 DKG quad generation, printable evidence report rendering and HTML escaping,
-portable evidence pack manifests and file hashes, RFC 3161 request DER,
-granted/rejected reply parsing, imprint and nonce binding, a loopback TSA HTTP
-round-trip, NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer vectors, RustCrypto and
-PQClean cross-implementation interop, an HTTPS/mTLS proxy client handshake over
-X25519MLKEM768, mock DKG lifecycle publishing, async publisher job polling and
-oversized/invalid inputs.
+portable evidence pack manifests, raw bundle file hashes and timestamp binding,
+RFC 3161 request DER, granted/rejected reply parsing, imprint and nonce binding,
+a loopback TSA HTTP round-trip, NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer vectors,
+RustCrypto and PQClean cross-implementation interop, an HTTPS/mTLS proxy client
+handshake over X25519MLKEM768, mock DKG lifecycle publishing, async publisher job
+polling and oversized/invalid inputs.
