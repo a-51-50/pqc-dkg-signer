@@ -312,7 +312,7 @@ fn uint_word(value: u128) -> [u8; 32] {
     word
 }
 
-fn decimal_word(value: &str) -> Result<[u8; 32]> {
+pub(crate) fn decimal_word(value: &str) -> Result<[u8; 32]> {
     validate_decimal(value, "reservedKaId")?;
     let mut word = [0u8; 32];
     for character in value.chars() {
