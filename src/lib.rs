@@ -11,6 +11,7 @@
 pub mod binding;
 pub mod bundle;
 pub mod dkg;
+pub mod dkg_verify;
 pub mod error;
 pub mod keyfile;
 pub mod keys;
@@ -31,10 +32,18 @@ pub use dkg::{
     publish_async, publish_bundle, publish_plan, CompanionPlan, CompanionUrls, DkgQuad,
     PublishConfig, PublishReport, DEFAULT_PROXY_URL,
 };
+pub use dkg_verify::{
+    public_merkle_root_v10, structured_merkle_root_v10, triple_leaf_v10, verify_merkle_root_v10,
+    DkgAuthorAttestation, DkgQuadTerms, AUTHOR_ATTESTATION_DOMAIN_NAME,
+    AUTHOR_ATTESTATION_DOMAIN_VERSION, AUTHOR_SCHEME_VERSION_V1,
+};
 pub use error::{Result, SignerError};
 pub use keyfile::KeyFile;
 pub use keys::PqcKeyPair;
-pub use remote::{fetch_key_binding, fetch_key_revocation, RemoteConfig};
+pub use remote::{
+    fetch_author_signature, fetch_ka_quads, fetch_key_binding, fetch_key_revocation,
+    ka_number_from_reserved, RemoteConfig,
+};
 pub use types::{
     key_id_for, now_rfc3339, parse_rfc3339, supported_profiles, DkgSeal, PqcSealAttestation,
     Profile, SignOptions, TrustStore, TrustedKey, VerificationPolicy, VerificationReport,

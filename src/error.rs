@@ -13,6 +13,9 @@ pub enum SignerError {
     #[error("invalid PQC key binding: {0}")]
     InvalidBinding(String),
 
+    #[error("invalid DKG proof: {0}")]
+    InvalidDkgProof(String),
+
     #[error("unsupported profile: {0}")]
     UnsupportedProfile(String),
 
