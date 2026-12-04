@@ -390,6 +390,10 @@ The same variables apply to `key-binding-publish`, `key-binding-fetch`,
 `bundle-verify-online` and `dkg-verify-online`. A missing or malformed PEM file
 fails closed before the request is sent.
 
+HTTPS support uses the aws-lc-rs rustls provider so `X25519MLKEM768` is offered.
+On Windows, installing NASM and adding it to `PATH` is required for a clean
+aws-lc-rs build (the proxy has the same build requirement).
+
 ## What is signed
 
 The canonical encoding is a deterministic, length-prefixed binary envelope:
@@ -528,5 +532,6 @@ recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
 `KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
 DKG quad generation, printable evidence report rendering and HTML escaping,
 NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer vectors, RustCrypto and PQClean
-cross-implementation interop, mock DKG lifecycle publishing, async publisher job
-polling and oversized/invalid inputs.
+cross-implementation interop, an HTTPS/mTLS proxy client handshake over
+X25519MLKEM768, mock DKG lifecycle publishing, async publisher job polling and
+oversized/invalid inputs.
