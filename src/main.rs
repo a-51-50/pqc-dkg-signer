@@ -1,9 +1,11 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use pqc_dkg_signer::types::{encode_b64, normalize_address};
 use pqc_dkg_signer::{
-    key_id_for, publish_bundle, sign_seal, supported_profiles, verify_attestation, CompanionPlan,
-    DkgSeal, EvidenceBundle, KeyFile, PqcKeyPair, PqcSealAttestation, Profile, PublishConfig,
-    SignOptions, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
+    fetch_key_binding, fetch_key_revocation, key_id_for, now_rfc3339, parse_rfc3339, publish_plan,
+    sign_seal, supported_profiles, verify_attestation, CompanionPlan, DkgSeal, EvidenceBundle,
+    KeyFile, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation, PqcSealAttestation, Profile,
+    PublishConfig, RemoteConfig, SignOptions, TrustSnapshot, TrustStore, TrustedKey,
+    VerificationPolicy, DEFAULT_PROXY_URL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -117,6 +119,133 @@ enum Command {
         #[arg(long)]
         trust: PathBuf,
     },
+    /// Create an unsigned wallet key-binding template and EIP-712 typed data.
+    KeyBindingCreate {
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        author: String,
+        #[arg(long)]
+        chain_id: u64,
+        #[arg(long)]
+        valid_from: Option<String>,
+        #[arg(long)]
+        valid_until: Option<String>,
+        #[arg(long)]
+        revocation_uri: Option<String>,
+        #[arg(long)]
+        created: Option<String>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        typed_data: Option<PathBuf>,
+    },
+    /// Attach a wallet signature to a key-binding template and verify it.
+    KeyBindingSign {
+        #[arg(long)]
+        binding: PathBuf,
+        #[arg(long)]
+        signature: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Verify a wallet-signed key binding and its validity window.
+    KeyBindingVerify {
+        #[arg(long)]
+        binding: PathBuf,
+        #[arg(long)]
+        author: Option<String>,
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fetch and verify a key binding from DKG shared memory.
+    KeyBindingFetch {
+        #[arg(long)]
+        key_id: String,
+        #[arg(long)]
+        context_graph: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value = DEFAULT_PROXY_URL)]
+        proxy: String,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
+        #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
+        proxy_token: Option<String>,
+    },
+    /// Import a wallet-signed key binding into a trust store.
+    KeyBindingTrust {
+        #[arg(long)]
+        binding: PathBuf,
+        #[arg(long)]
+        trust: PathBuf,
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Print the companion DKG quads for a wallet-signed key binding.
+    KeyBindingQuads {
+        #[arg(long)]
+        binding: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Create an unsigned wallet revocation template and EIP-712 typed data.
+    KeyBindingRevokeCreate {
+        #[arg(long)]
+        author: String,
+        #[arg(long)]
+        key_id: String,
+        #[arg(long)]
+        chain_id: u64,
+        #[arg(long)]
+        revoked_at: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        typed_data: Option<PathBuf>,
+    },
+    /// Attach a wallet signature to a revocation template and verify it.
+    KeyBindingRevokeSign {
+        #[arg(long)]
+        revocation: PathBuf,
+        #[arg(long)]
+        signature: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Verify a wallet-signed revocation.
+    KeyBindingRevokeVerify {
+        #[arg(long)]
+        revocation: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fetch and verify a revocation from DKG shared memory.
+    KeyBindingRevokeFetch {
+        #[arg(long)]
+        key_id: String,
+        #[arg(long)]
+        context_graph: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value = DEFAULT_PROXY_URL)]
+        proxy: String,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
+        #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
+        proxy_token: Option<String>,
+    },
+    /// Apply a wallet-signed revocation to a trust store.
+    KeyBindingRevokeTrust {
+        #[arg(long)]
+        revocation: PathBuf,
+        #[arg(long)]
+        trust: PathBuf,
+    },
     /// Create a companion evidence bundle from a seal and proof.
     BundleCreate {
         #[arg(long)]
@@ -131,6 +260,8 @@ enum Command {
         notes: Option<String>,
         #[arg(long)]
         trust: Option<PathBuf>,
+        #[arg(long)]
+        key_binding: Option<PathBuf>,
         #[arg(long)]
         allow_unbound: bool,
     },
@@ -147,6 +278,21 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Verify a bundle against its wallet binding fetched from DKG shared memory.
+    BundleVerifyOnline {
+        #[arg(long)]
+        bundle: PathBuf,
+        #[arg(long)]
+        context_graph: String,
+        #[arg(long, default_value = DEFAULT_PROXY_URL)]
+        proxy: String,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
+        #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
+        proxy_token: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Publish a companion evidence bundle through the local PQC TLS proxy.
     BundlePublish {
         #[arg(long)]
@@ -157,25 +303,53 @@ enum Command {
         context_graph: String,
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, default_value = DEFAULT_PROXY_URL)]
-        proxy: String,
-        #[arg(long, default_value_t = 30)]
-        timeout_secs: u64,
-        #[arg(long)]
-        dry_run: bool,
-        /// Stop after share; do not call vm/publish.
-        #[arg(long)]
-        stage_only: bool,
-        /// Use vm/publish-async and poll the DKG publisher job.
-        #[arg(long)]
-        publish_async: bool,
-        #[arg(long, default_value_t = 2)]
-        poll_interval_secs: u64,
-        #[arg(long, default_value_t = 300)]
-        wait_timeout_secs: u64,
-        #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
-        proxy_token: Option<String>,
+        #[command(flatten)]
+        publish: PublishOptions,
     },
+    /// Publish a wallet-signed key binding as a companion DKG Knowledge Asset.
+    KeyBindingPublish {
+        #[arg(long)]
+        binding: PathBuf,
+        #[arg(long)]
+        context_graph: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        publish: PublishOptions,
+    },
+    /// Publish a wallet-signed key revocation as a companion DKG Knowledge Asset.
+    KeyBindingRevokePublish {
+        #[arg(long)]
+        revocation: PathBuf,
+        #[arg(long)]
+        context_graph: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        publish: PublishOptions,
+    },
+}
+
+#[derive(Debug, Clone, clap::Args)]
+struct PublishOptions {
+    #[arg(long, default_value = DEFAULT_PROXY_URL)]
+    proxy: String,
+    #[arg(long, default_value_t = 30)]
+    timeout_secs: u64,
+    #[arg(long)]
+    dry_run: bool,
+    /// Stop after share; do not call vm/publish.
+    #[arg(long)]
+    stage_only: bool,
+    /// Use vm/publish-async and poll the DKG publisher job.
+    #[arg(long)]
+    publish_async: bool,
+    #[arg(long, default_value_t = 2)]
+    poll_interval_secs: u64,
+    #[arg(long, default_value_t = 300)]
+    wait_timeout_secs: u64,
+    #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
+    proxy_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -348,6 +522,10 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 valid_until,
                 revoked: false,
                 label,
+                binding_sha256: None,
+                binding_eip712_digest: None,
+                revoked_at: None,
+                revocation_sha256: None,
             };
             store.upsert(trusted_key)?;
             fs::write(&trust, store.to_json_pretty()?)?;
@@ -372,6 +550,274 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             println!("{}", store.to_json_pretty()?);
             Ok(ExitCode::SUCCESS)
         }
+        Command::KeyBindingCreate {
+            key,
+            author,
+            chain_id,
+            valid_from,
+            valid_until,
+            revocation_uri,
+            created,
+            out,
+            typed_data,
+        } => {
+            let (profile, public_key) = KeyFile::read_public(&key)?;
+            let binding = PqcKeyBinding::new(
+                &author,
+                profile,
+                &public_key,
+                chain_id,
+                valid_from,
+                valid_until,
+                revocation_uri,
+                created,
+            )?;
+            fs::write(&out, binding.to_json_pretty()?)?;
+            if let Some(path) = typed_data {
+                fs::write(&path, serde_json::to_string_pretty(&binding.typed_data()?)?)?;
+                println!("typedData: {}", path.display());
+            }
+            println!("binding: {}", out.display());
+            println!("author: {}", binding.author_address);
+            println!("keyId: {}", binding.key_id);
+            println!("eip712Digest: {}", binding.eip712_digest);
+            println!("signature: unsigned; sign the typed data in the author wallet");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyBindingSign {
+            binding,
+            signature,
+            out,
+        } => {
+            let binding: PqcKeyBinding = read_json(&binding)?;
+            let signed = binding.with_signature(&signature)?;
+            fs::write(&out, signed.to_json_pretty()?)?;
+            println!("binding: {}", out.display());
+            println!("author: {}", signed.author_address);
+            println!("keyId: {}", signed.key_id);
+            println!("eip712Digest: {}", signed.eip712_digest);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyBindingVerify {
+            binding,
+            author,
+            at,
+            json,
+        } => {
+            let binding: PqcKeyBinding = read_json(&binding)?;
+            let at_text = at.unwrap_or(now_rfc3339()?);
+            let at_time = parse_rfc3339(&at_text, "at")?;
+            let mut errors = Vec::new();
+            if let Err(error) = binding.validate_signed() {
+                errors.push(error.to_string());
+            }
+            let author_ok = author
+                .as_deref()
+                .map(|expected| binding.author_address.eq_ignore_ascii_case(expected))
+                .unwrap_or(true);
+            if !author_ok {
+                errors.push("authorAddress does not match --author".to_string());
+            }
+            let active = binding.is_active_at(at_time, Duration::from_secs(300));
+            if !active {
+                errors.push(format!("binding is not active at {at_text}"));
+            }
+            let valid = errors.is_empty();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "valid": valid,
+                        "signatureValid": binding.validate_signed().is_ok(),
+                        "activeAt": at_text,
+                        "authorAddress": binding.author_address,
+                        "keyId": binding.key_id,
+                        "profile": binding.profile,
+                        "eip712Digest": binding.eip712_digest,
+                        "bindingHash": binding.binding_hash()?,
+                        "errors": errors,
+                    }))?
+                );
+            } else {
+                println!("valid: {valid}");
+                println!("signatureValid: {}", binding.validate_signed().is_ok());
+                println!("activeAt: {at_text}");
+                println!("author: {}", binding.author_address);
+                println!("keyId: {}", binding.key_id);
+                for error in &errors {
+                    println!("error: {error}");
+                }
+                println!("result: {}", if valid { "PASS" } else { "FAIL" });
+            }
+            if valid {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Command::KeyBindingFetch {
+            key_id,
+            context_graph,
+            out,
+            proxy,
+            timeout_secs,
+            proxy_token,
+        } => {
+            let config = build_remote_config(&proxy, timeout_secs, proxy_token)?;
+            let binding =
+                new_runtime()?.block_on(fetch_key_binding(&config, &context_graph, &key_id))?;
+            let json = binding.to_json_pretty()?;
+            match out {
+                Some(path) => {
+                    fs::write(&path, json)?;
+                    println!("binding: {}", path.display());
+                    println!("author: {}", binding.author_address);
+                    println!("keyId: {}", binding.key_id);
+                    println!("bindingHash: {}", binding.binding_hash()?);
+                }
+                None => println!("{json}"),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyBindingTrust {
+            binding,
+            trust,
+            label,
+        } => {
+            let binding: PqcKeyBinding = read_json(&binding)?;
+            let trusted = binding.to_trusted_key(label)?;
+            let mut store = load_trust_or_default(&trust)?;
+            store.upsert(trusted)?;
+            fs::write(&trust, store.to_json_pretty()?)?;
+            println!("trust: {}", trust.display());
+            println!("author: {}", binding.author_address);
+            println!("keyId: {}", binding.key_id);
+            println!("bindingHash: {}", binding.binding_hash()?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyBindingQuads { binding, out } => {
+            let binding: PqcKeyBinding = read_json(&binding)?;
+            let quads = binding.quads()?;
+            let json = serde_json::to_string_pretty(&quads)?;
+            match out {
+                Some(path) => {
+                    fs::write(&path, json)?;
+                    println!("quads: {}", path.display());
+                }
+                None => println!("{json}"),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyBindingRevokeCreate {
+            author,
+            key_id,
+            chain_id,
+            revoked_at,
+            reason,
+            out,
+            typed_data,
+        } => {
+            let revoked_at = revoked_at.unwrap_or(now_rfc3339()?);
+            let revocation = PqcKeyRevocation::new(&author, &key_id, revoked_at, reason, chain_id)?;
+            fs::write(&out, serde_json::to_string_pretty(&revocation)?)?;
+            if let Some(path) = typed_data {
+                fs::write(
+                    &path,
+                    serde_json::to_string_pretty(&revocation.typed_data())?,
+                )?;
+                println!("typedData: {}", path.display());
+            }
+            println!("revocation: {}", out.display());
+            println!("author: {}", revocation.author_address);
+            println!("keyId: {}", revocation.key_id);
+            println!("eip712Digest: {}", revocation.eip712_digest);
+            println!("signature: unsigned; sign the typed data in the author wallet");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyBindingRevokeSign {
+            revocation,
+            signature,
+            out,
+        } => {
+            let revocation: PqcKeyRevocation = read_json(&revocation)?;
+            let signed = revocation.with_signature(&signature)?;
+            fs::write(&out, serde_json::to_string_pretty(&signed)?)?;
+            println!("revocation: {}", out.display());
+            println!("author: {}", signed.author_address);
+            println!("keyId: {}", signed.key_id);
+            println!("revokedAt: {}", signed.revoked_at);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyBindingRevokeVerify { revocation, json } => {
+            let revocation: PqcKeyRevocation = read_json(&revocation)?;
+            let result = revocation.validate_signed();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "valid": result.is_ok(),
+                        "authorAddress": revocation.author_address,
+                        "keyId": revocation.key_id,
+                        "revokedAt": revocation.revoked_at,
+                        "eip712Digest": revocation.eip712_digest,
+                        "revocationHash": revocation.revocation_hash()?,
+                        "error": result.as_ref().err().map(|error| error.to_string()),
+                    }))?
+                );
+            } else {
+                println!("valid: {}", result.is_ok());
+                println!("author: {}", revocation.author_address);
+                println!("keyId: {}", revocation.key_id);
+                println!("revokedAt: {}", revocation.revoked_at);
+                if let Err(error) = &result {
+                    println!("error: {error}");
+                }
+                println!("result: {}", if result.is_ok() { "PASS" } else { "FAIL" });
+            }
+            if result.is_ok() {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Command::KeyBindingRevokeFetch {
+            key_id,
+            context_graph,
+            out,
+            proxy,
+            timeout_secs,
+            proxy_token,
+        } => {
+            let config = build_remote_config(&proxy, timeout_secs, proxy_token)?;
+            let revocation = new_runtime()?
+                .block_on(fetch_key_revocation(&config, &context_graph, &key_id))?
+                .ok_or("no signed revocation is published for this key")?;
+            let json = serde_json::to_string_pretty(&revocation)?;
+            match out {
+                Some(path) => {
+                    fs::write(&path, json)?;
+                    println!("revocation: {}", path.display());
+                }
+                None => println!("{json}"),
+            }
+            println!("author: {}", revocation.author_address);
+            println!("keyId: {}", revocation.key_id);
+            println!("revokedAt: {}", revocation.revoked_at);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyBindingRevokeTrust { revocation, trust } => {
+            let revocation: PqcKeyRevocation = read_json(&revocation)?;
+            let mut store = read_trust_store(&trust)?;
+            revocation.apply_to_trust_store(&mut store)?;
+            fs::write(&trust, store.to_json_pretty()?)?;
+            println!("trust: {}", trust.display());
+            println!(
+                "revoked: {} / {}",
+                revocation.author_address, revocation.key_id
+            );
+            println!("revokedAt: {}", revocation.revoked_at);
+            Ok(ExitCode::SUCCESS)
+        }
         Command::BundleCreate {
             seal,
             proof,
@@ -379,6 +825,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             ual,
             notes,
             trust,
+            key_binding,
             allow_unbound,
         } => {
             let seal: DkgSeal = read_json(&seal)?;
@@ -404,6 +851,37 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     .into());
                 }
             }
+            let key_binding = match key_binding {
+                Some(path) => Some(read_json::<PqcKeyBinding>(&path)?),
+                None => None,
+            };
+            if let Some(store) = &trust_store {
+                let key = store
+                    .find(&proof.author_address, &proof.key_id)
+                    .ok_or("proof key is not present in the trust store")?;
+                match (&key_binding, &key.binding_sha256) {
+                    (Some(binding), Some(expected)) => {
+                        if !binding.binding_hash()?.eq_ignore_ascii_case(expected) {
+                            return Err(
+                                "key binding does not match the trust store entry".into()
+                            );
+                        }
+                    }
+                    (Some(_), None) => {
+                        return Err(
+                            "trust entry has no wallet-signed binding; import it with key-binding-trust first"
+                                .into(),
+                        )
+                    }
+                    (None, Some(_)) => {
+                        return Err(
+                            "trust entry was imported from a wallet-signed binding; pass --key-binding"
+                                .into(),
+                        )
+                    }
+                    (None, None) => {}
+                }
+            }
             let snapshot = match &trust_store {
                 Some(store) => {
                     let key = store
@@ -416,7 +894,18 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
                 None => None,
             };
-            let bundle = EvidenceBundle::new(seal, proof, ual, snapshot, notes)?;
+            let mut bundle = EvidenceBundle::new(seal, proof, ual, snapshot, notes)?;
+            if let Some(binding) = key_binding {
+                bundle = bundle.with_key_binding(binding)?;
+            }
+            let report = bundle.verify(&policy, trust_store.as_ref());
+            if !report.is_valid {
+                return Err(format!(
+                    "refusing to write an invalid evidence bundle: {:?}",
+                    report.errors
+                )
+                .into());
+            }
             fs::write(&out, bundle.to_json_pretty()?)?;
             println!("bundle: {}", out.display());
             Ok(ExitCode::SUCCESS)
@@ -457,19 +946,135 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 Ok(ExitCode::from(2))
             }
         }
+        Command::BundleVerifyOnline {
+            bundle,
+            context_graph,
+            proxy,
+            timeout_secs,
+            proxy_token,
+            json,
+        } => {
+            let bundle: EvidenceBundle = read_json(&bundle)?;
+            let config = build_remote_config(&proxy, timeout_secs, proxy_token)?;
+            let runtime = new_runtime()?;
+            let binding = runtime.block_on(fetch_key_binding(
+                &config,
+                &context_graph,
+                &bundle.proof.key_id,
+            ))?;
+            let revocation = runtime.block_on(fetch_key_revocation(
+                &config,
+                &context_graph,
+                &bundle.proof.key_id,
+            ))?;
+
+            let mut errors = Vec::new();
+            if !binding
+                .author_address
+                .eq_ignore_ascii_case(&bundle.seal.author_address)
+            {
+                errors.push("DKG key binding author does not match the bundle author".to_string());
+            }
+            let binding_matches = match &bundle.key_binding {
+                Some(embedded) => match (embedded.binding_hash(), binding.binding_hash()) {
+                    (Ok(embedded_hash), Ok(remote_hash)) => {
+                        embedded_hash.eq_ignore_ascii_case(&remote_hash)
+                    }
+                    (Err(error), _) | (_, Err(error)) => {
+                        errors.push(error.to_string());
+                        false
+                    }
+                },
+                None => {
+                    errors.push("bundle does not embed its key binding".to_string());
+                    false
+                }
+            };
+            if !binding_matches {
+                errors.push("embedded key binding differs from the DKG key binding".to_string());
+            }
+            let mut revoked_at = None;
+            let mut revoked_before_proof = false;
+            if let Some(revocation) = &revocation {
+                if !revocation
+                    .author_address
+                    .eq_ignore_ascii_case(&bundle.seal.author_address)
+                {
+                    errors
+                        .push("DKG revocation author does not match the bundle author".to_string());
+                }
+                revoked_at = Some(revocation.revoked_at.clone());
+                match parse_rfc3339(&bundle.proof.created, "proof.created") {
+                    Ok(created) => match revocation.revoked_at_time() {
+                        Ok(revoked) => {
+                            revoked_before_proof =
+                                revoked <= created + time::Duration::seconds(300);
+                        }
+                        Err(error) => errors.push(error.to_string()),
+                    },
+                    Err(error) => errors.push(error.to_string()),
+                }
+                if revoked_before_proof {
+                    errors.push(
+                        "DKG revocation took effect before this proof was created".to_string(),
+                    );
+                }
+            }
+
+            let policy = VerificationPolicy {
+                require_key_binding: false,
+                ..VerificationPolicy::default()
+            };
+            let report = bundle.verify(&policy, None);
+            if !report.is_valid {
+                errors.extend(report.errors.clone());
+            }
+            let valid = report.is_valid && binding_matches && errors.is_empty();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "valid": valid,
+                        "proofValid": report.proof.is_valid,
+                        "bindingSource": "dkg",
+                        "bindingMatchesBundle": binding_matches,
+                        "bindingKeyId": binding.key_id,
+                        "bindingHash": binding.binding_hash()?,
+                        "bindingEip712Digest": binding.eip712_digest,
+                        "revoked": revocation.is_some(),
+                        "revokedAt": revoked_at,
+                        "revokedBeforeProof": revoked_before_proof,
+                        "errors": errors,
+                    }))?
+                );
+            } else {
+                println!("valid: {valid}");
+                println!("proofValid: {}", report.proof.is_valid);
+                println!("bindingSource: dkg");
+                println!("bindingMatchesBundle: {binding_matches}");
+                println!("bindingKeyId: {}", binding.key_id);
+                println!("revoked: {}", revocation.is_some());
+                if let Some(revoked_at) = &revoked_at {
+                    println!("revokedAt: {revoked_at}");
+                    println!("revokedBeforeProof: {revoked_before_proof}");
+                }
+                for error in &errors {
+                    println!("error: {error}");
+                }
+                println!("result: {}", if valid { "PASS" } else { "FAIL" });
+            }
+            if valid {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
         Command::BundlePublish {
             bundle,
             trust,
             context_graph,
             name,
-            proxy,
-            timeout_secs,
-            dry_run,
-            stage_only,
-            publish_async,
-            poll_interval_secs,
-            wait_timeout_secs,
-            proxy_token,
+            publish,
         } => {
             let bundle: EvidenceBundle = read_json(&bundle)?;
             let trust_store = read_trust_store(&trust)?;
@@ -482,57 +1087,47 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 .into());
             }
             let plan = CompanionPlan::new(&bundle, &context_graph, name)?;
-            let proxy_url =
-                Url::parse(&proxy).map_err(|error| format!("invalid proxy URL: {error}"))?;
-            if proxy_url.scheme() != "http" {
-                return Err("bundle-publish currently requires the local http:// proxy URL".into());
-            }
-            if !(1..=600).contains(&timeout_secs) {
-                return Err("timeout_secs must be between 1 and 600".into());
-            }
-            if !(1..=3600).contains(&poll_interval_secs) {
-                return Err("poll_interval_secs must be between 1 and 3600".into());
-            }
-            if !(1..=86400).contains(&wait_timeout_secs) {
-                return Err("wait_timeout_secs must be between 1 and 86400".into());
-            }
-            let proxy_token = match proxy_token {
-                Some(value) if !value.is_empty() => {
-                    if value.contains('\r') || value.contains('\n') {
-                        return Err("proxy token must not contain CR/LF".into());
-                    }
-                    Some(Zeroizing::new(value))
-                }
-                _ => None,
-            };
-            if dry_run {
-                let urls = plan.urls(proxy_url.as_str());
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "proxy": proxy_url.as_str(),
-                        "plan": plan,
-                        "urls": urls,
-                    }))?
-                );
-                return Ok(ExitCode::SUCCESS);
-            }
-            let config = PublishConfig {
-                base_url: proxy_url,
-                proxy_token,
-                timeout: Duration::from_secs(timeout_secs),
-                stage_only,
-                publish_async,
-                poll_interval: Duration::from_secs(poll_interval_secs),
-                wait_timeout: Duration::from_secs(wait_timeout_secs),
-            };
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| format!("tokio runtime: {error}"))?;
-            let published = runtime.block_on(publish_bundle(&plan, &config))?;
-            println!("{}", serde_json::to_string_pretty(&published)?);
-            Ok(ExitCode::SUCCESS)
+            run_publish_plan(plan, publish)
+        }
+        Command::KeyBindingPublish {
+            binding,
+            context_graph,
+            name,
+            publish,
+        } => {
+            let binding: PqcKeyBinding = read_json(&binding)?;
+            binding.validate_signed()?;
+            let name = name.unwrap_or_else(|| default_key_binding_name(&binding.key_id));
+            let plan = CompanionPlan::from_quads(
+                &context_graph,
+                name,
+                binding.binding_hash()?,
+                binding.subject(),
+                binding.author_address.clone(),
+                binding.quads()?,
+            )?;
+            run_publish_plan(plan, publish)
+        }
+        Command::KeyBindingRevokePublish {
+            revocation,
+            context_graph,
+            name,
+            publish,
+        } => {
+            let revocation: PqcKeyRevocation = read_json(&revocation)?;
+            revocation.validate_signed()?;
+            let name = name.unwrap_or_else(|| {
+                format!("{}-revoked", default_key_binding_name(&revocation.key_id))
+            });
+            let plan = CompanionPlan::from_quads(
+                &context_graph,
+                name,
+                revocation.revocation_hash()?,
+                revocation.subject(),
+                revocation.author_address.clone(),
+                revocation.quads()?,
+            )?;
+            run_publish_plan(plan, publish)
         }
         Command::Profiles => {
             for profile in supported_profiles() {
@@ -541,6 +1136,103 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn build_remote_config(
+    proxy: &str,
+    timeout_secs: u64,
+    proxy_token: Option<String>,
+) -> Result<RemoteConfig, Box<dyn std::error::Error>> {
+    let base_url = Url::parse(proxy).map_err(|error| format!("invalid proxy URL: {error}"))?;
+    if base_url.scheme() != "http" && base_url.scheme() != "https" {
+        return Err("proxy URL must use http or https".into());
+    }
+    if !(1..=600).contains(&timeout_secs) {
+        return Err("timeout_secs must be between 1 and 600".into());
+    }
+    let proxy_token = match proxy_token {
+        Some(value) if !value.is_empty() => {
+            if value.contains('\r') || value.contains('\n') {
+                return Err("proxy token must not contain CR/LF".into());
+            }
+            Some(Zeroizing::new(value))
+        }
+        _ => None,
+    };
+    Ok(RemoteConfig {
+        base_url,
+        proxy_token,
+        timeout: Duration::from_secs(timeout_secs),
+    })
+}
+
+fn new_runtime() -> Result<tokio::runtime::Runtime, Box<dyn std::error::Error>> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("tokio runtime: {error}").into())
+}
+
+fn default_key_binding_name(key_id: &str) -> String {
+    let hash = key_id.strip_prefix("sha256:").unwrap_or(key_id);
+    format!("pqc-keybinding-{}", &hash[..hash.len().min(12)])
+}
+
+fn run_publish_plan(
+    plan: CompanionPlan,
+    options: PublishOptions,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let proxy_url =
+        Url::parse(&options.proxy).map_err(|error| format!("invalid proxy URL: {error}"))?;
+    if proxy_url.scheme() != "http" {
+        return Err("companion publish requires the local http:// proxy URL".into());
+    }
+    if !(1..=600).contains(&options.timeout_secs) {
+        return Err("timeout_secs must be between 1 and 600".into());
+    }
+    if !(1..=3600).contains(&options.poll_interval_secs) {
+        return Err("poll_interval_secs must be between 1 and 3600".into());
+    }
+    if !(1..=86400).contains(&options.wait_timeout_secs) {
+        return Err("wait_timeout_secs must be between 1 and 86400".into());
+    }
+    let proxy_token = match options.proxy_token {
+        Some(value) if !value.is_empty() => {
+            if value.contains('\r') || value.contains('\n') {
+                return Err("proxy token must not contain CR/LF".into());
+            }
+            Some(Zeroizing::new(value))
+        }
+        _ => None,
+    };
+    if options.dry_run {
+        let urls = plan.urls(proxy_url.as_str());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "proxy": proxy_url.as_str(),
+                "plan": &plan,
+                "urls": urls,
+            }))?
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let config = PublishConfig {
+        base_url: proxy_url,
+        proxy_token,
+        timeout: Duration::from_secs(options.timeout_secs),
+        stage_only: options.stage_only,
+        publish_async: options.publish_async,
+        poll_interval: Duration::from_secs(options.poll_interval_secs),
+        wait_timeout: Duration::from_secs(options.wait_timeout_secs),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("tokio runtime: {error}"))?;
+    let published = runtime.block_on(publish_plan(&plan, &config))?;
+    println!("{}", serde_json::to_string_pretty(&published)?);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn required_passphrase(value: Option<String>) -> Result<String, Box<dyn std::error::Error>> {
