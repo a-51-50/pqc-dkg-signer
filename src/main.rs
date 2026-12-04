@@ -370,6 +370,23 @@ impl From<ProfileArg> for Profile {
 }
 
 fn main() -> ExitCode {
+    // Clap builds the full subcommand tree before dispatch. With the complete
+    // DKG key-binding command surface that exceeds the default 1 MiB Windows
+    // main-thread stack in debug builds, so run the CLI on an explicit stack.
+    match std::thread::Builder::new()
+        .name("pqc-dkg-signer".to_string())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(run_cli)
+    {
+        Ok(handle) => handle.join().unwrap_or_else(|_| ExitCode::from(1)),
+        Err(error) => {
+            eprintln!("error: could not start the CLI thread: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_cli() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => code,
