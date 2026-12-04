@@ -5,8 +5,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use pqc_dkg_signer::{
     key_id_for, publish_bundle, sign_seal, verify_attestation, CompanionPlan, DkgSeal,
-    EvidenceBundle, KeyFile, PqcKeyPair, Profile, PublishConfig, SignOptions, TrustSnapshot,
-    TrustStore, TrustedKey, VerificationPolicy,
+    EvidenceBundle, KeyFile, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation, Profile, PublishConfig,
+    SignOptions, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -50,6 +50,10 @@ fn trust_for(keypair: &PqcKeyPair, author: &str) -> TrustStore {
             valid_until: Some("2035-01-01T00:00:00Z".to_string()),
             revoked: false,
             label: Some("test key".to_string()),
+            binding_sha256: None,
+            binding_eip712_digest: None,
+            revoked_at: None,
+            revocation_sha256: None,
         }],
     }
 }
@@ -686,4 +690,250 @@ fn evidence_bundle_roundtrip_and_tamper() {
     tampered.proof.signature = "AAAA".to_string();
     let report = tampered.verify(&VerificationPolicy::default(), Some(&trust));
     assert!(!report.is_valid);
+}
+
+const TEST_AUTHOR: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+const TEST_SECP256K1_KEY: &str = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+
+fn binding_seal() -> DkgSeal {
+    let mut seal = seal();
+    seal.author_address = TEST_AUTHOR.to_string();
+    seal
+}
+
+fn wallet_sign(digest: &[u8; 32]) -> String {
+    use k256::ecdsa::SigningKey;
+    let key = SigningKey::from_slice(&hex::decode(TEST_SECP256K1_KEY).unwrap()).unwrap();
+    let (signature, recovery_id) = key.sign_prehash_recoverable(digest).unwrap();
+    let mut bytes = signature.to_bytes().to_vec();
+    bytes.push(recovery_id.to_byte());
+    format!("0x{}", hex::encode(bytes))
+}
+
+fn test_binding(keypair: &PqcKeyPair, seal: &DkgSeal) -> PqcKeyBinding {
+    let binding = PqcKeyBinding::new(
+        &seal.author_address,
+        keypair.profile(),
+        &keypair.public_key_bytes(),
+        seal.chain_id,
+        Some("2020-01-01T00:00:00Z".to_string()),
+        Some("2035-01-01T00:00:00Z".to_string()),
+        None,
+        Some("2026-01-01T00:00:00Z".to_string()),
+    )
+    .unwrap();
+    let signature = wallet_sign(&binding.eip712_digest_bytes().unwrap());
+    binding.with_signature(&signature).unwrap()
+}
+
+#[tokio::test]
+async fn key_binding_plan_publishes_binding_quads() {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let seal = binding_seal();
+    let binding = test_binding(&keypair, &seal);
+    let plan = CompanionPlan::from_quads(
+        &seal.context_graph_id,
+        "pqc-keybinding-test".to_string(),
+        binding.binding_hash().unwrap(),
+        binding.subject(),
+        binding.author_address.clone(),
+        binding.quads().unwrap(),
+    )
+    .unwrap();
+    assert!(plan
+        .quads
+        .iter()
+        .any(|quad| quad.predicate.ends_with("pqcKeyBinding")));
+
+    let state = MockDkg::default();
+    let app = Router::new()
+        .route("/api/knowledge-assets", post(mock_create))
+        .route("/api/knowledge-assets/{name}/wm/write", post(mock_write))
+        .route(
+            "/api/knowledge-assets/{name}/wm/finalize",
+            post(mock_finalize),
+        )
+        .route("/api/knowledge-assets/{name}/swm/share", post(mock_share))
+        .with_state(state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let config = PublishConfig {
+        base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
+        proxy_token: None,
+        timeout: Duration::from_secs(5),
+        stage_only: true,
+        publish_async: false,
+        poll_interval: Duration::from_millis(10),
+        wait_timeout: Duration::from_secs(2),
+    };
+    let report = pqc_dkg_signer::publish_plan(&plan, &config).await.unwrap();
+    assert!(report.stage_only);
+    let calls = state.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 4);
+    assert!(calls[1].body["quads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|quad| quad["predicate"]
+            .as_str()
+            .unwrap()
+            .ends_with("pqcKeyBinding")));
+    server.abort();
+}
+
+#[tokio::test]
+async fn fetches_binding_and_revocation_from_dkg_query() {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let seal = binding_seal();
+    let binding = test_binding(&keypair, &seal);
+    let mut revocation = PqcKeyRevocation::new(
+        TEST_AUTHOR,
+        &binding.key_id,
+        "2027-01-01T00:00:00Z".to_string(),
+        Some("retired".to_string()),
+        seal.chain_id,
+    )
+    .unwrap();
+    revocation.signature = wallet_sign(&revocation.eip712_digest_bytes().unwrap());
+
+    let binding_json = serde_json::to_string(&binding).unwrap();
+    let revocation_json = serde_json::to_string(&revocation).unwrap();
+    let binding_literal = serde_json::to_string(&binding_json).unwrap();
+    let revocation_literal = serde_json::to_string(&revocation_json).unwrap();
+    let response = move |Json(body): Json<Value>| {
+        let sparql = body["sparql"].as_str().unwrap();
+        let (predicate, literal) = if sparql.contains("keyrevocation") {
+            (
+                "http://dkg.io/ontology/pqcKeyRevocation",
+                revocation_literal.clone(),
+            )
+        } else {
+            (
+                "http://dkg.io/ontology/pqcKeyBinding",
+                binding_literal.clone(),
+            )
+        };
+        async move {
+            Json(json!({
+                "type": "bindings",
+                "bindings": [{"p": predicate, "o": literal}]
+            }))
+        }
+    };
+    let app = Router::new().route("/api/query", post(response));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let config = pqc_dkg_signer::RemoteConfig {
+        base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
+        proxy_token: None,
+        timeout: Duration::from_secs(5),
+    };
+    let fetched =
+        pqc_dkg_signer::fetch_key_binding(&config, &seal.context_graph_id, &binding.key_id)
+            .await
+            .unwrap();
+    assert_eq!(
+        fetched.binding_hash().unwrap(),
+        binding.binding_hash().unwrap()
+    );
+
+    let fetched =
+        pqc_dkg_signer::fetch_key_revocation(&config, &seal.context_graph_id, &binding.key_id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        fetched.revocation_hash().unwrap(),
+        revocation.revocation_hash().unwrap()
+    );
+    server.abort();
+}
+
+#[test]
+fn bundle_embeds_and_verifies_wallet_signed_key_binding() {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let seal = binding_seal();
+    let proof = sign_seal(&seal, &keypair, &options()).unwrap();
+    let binding = test_binding(&keypair, &seal);
+
+    let mut trust = trust_for(&keypair, &seal.author_address);
+    trust
+        .upsert(
+            binding
+                .to_trusted_key(Some("wallet binding".to_string()))
+                .unwrap(),
+        )
+        .unwrap();
+    let trusted_key = trust
+        .find(&seal.author_address, &keypair.key_id())
+        .unwrap()
+        .clone();
+    let snapshot =
+        TrustSnapshot::from_trusted_key(&trusted_key, Some(trust.canonical_hash().unwrap()))
+            .unwrap();
+    let bundle = EvidenceBundle::new(seal.clone(), proof, None, Some(snapshot), None)
+        .unwrap()
+        .with_key_binding(binding)
+        .unwrap();
+
+    let report = bundle.verify(&VerificationPolicy::default(), Some(&trust));
+    assert!(report.is_valid, "{:?}", report);
+
+    let mut tampered = bundle.clone();
+    tampered.key_binding.as_mut().unwrap().valid_until = Some("2036-01-01T00:00:00Z".to_string());
+    let report = tampered.verify(&VerificationPolicy::default(), Some(&trust));
+    assert!(!report.is_valid);
+    assert!(report
+        .errors
+        .iter()
+        .any(|error| error.contains("key binding signature is invalid")));
+
+    let mut tampered = bundle.clone();
+    tampered.trust.as_mut().unwrap().binding_sha256 = Some(format!("sha256:{}", "44".repeat(32)));
+    let report = tampered.verify(&VerificationPolicy::default(), Some(&trust));
+    assert!(!report.is_valid);
+    assert!(report
+        .errors
+        .iter()
+        .any(|error| error.contains("key binding hash")));
+}
+
+#[test]
+fn bundle_requires_embedded_binding_when_snapshot_names_one() {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let seal = binding_seal();
+    let proof = sign_seal(&seal, &keypair, &options()).unwrap();
+    let binding = test_binding(&keypair, &seal);
+    let mut trust = trust_for(&keypair, &seal.author_address);
+    trust.upsert(binding.to_trusted_key(None).unwrap()).unwrap();
+    let snapshot = TrustSnapshot::from_trusted_key(
+        trust.find(&seal.author_address, &keypair.key_id()).unwrap(),
+        Some(trust.canonical_hash().unwrap()),
+    )
+    .unwrap();
+    let bundle = EvidenceBundle::new(seal, proof, None, Some(snapshot), None).unwrap();
+    let report = bundle.verify(&VerificationPolicy::default(), Some(&trust));
+    assert!(!report.is_valid);
+    assert!(report
+        .errors
+        .iter()
+        .any(|error| error.contains("does not embed it")));
+}
+
+#[test]
+fn with_key_binding_rejects_a_different_pqc_key() {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let other = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let seal = binding_seal();
+    let proof = sign_seal(&seal, &keypair, &options()).unwrap();
+    let binding = test_binding(&other, &seal);
+    let bundle = EvidenceBundle::new(seal, proof, None, None, None).unwrap();
+    let error = bundle.with_key_binding(binding).unwrap_err().to_string();
+    assert!(error.contains("keyId"), "{error}");
 }
