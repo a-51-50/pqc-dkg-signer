@@ -83,6 +83,7 @@ fn build_client(
 
     Client::builder()
         .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
         .use_preconfigured_tls(tls)
         .build()
         .map_err(|error| SignerError::Dkg(format!("HTTP client: {error}")))

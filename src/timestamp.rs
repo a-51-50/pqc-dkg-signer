@@ -288,15 +288,19 @@ impl TimestampClient {
                 )));
             }
         }
-        let reply = response
-            .bytes()
+        let mut reply = Vec::new();
+        let mut response = response;
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .map_err(|error| SignerError::Timestamp(format!("TSA reply read failed: {error}")))?;
-        if reply.len() > MAX_REPLY_BYTES {
-            return Err(SignerError::Timestamp(format!(
-                "TSA reply is {} bytes, above the {MAX_REPLY_BYTES} byte limit",
-                reply.len()
-            )));
+            .map_err(|error| SignerError::Timestamp(format!("TSA reply read failed: {error}")))?
+        {
+            if reply.len().saturating_add(chunk.len()) > MAX_REPLY_BYTES {
+                return Err(SignerError::Timestamp(format!(
+                    "TSA reply exceeds the {MAX_REPLY_BYTES} byte limit"
+                )));
+            }
+            reply.extend_from_slice(&chunk);
         }
         if !content_type
             .to_ascii_lowercase()
@@ -309,10 +313,7 @@ impl TimestampClient {
 
         let metadata = build_metadata(&self.url, &request, &reply, &imprint, nonce, content_type)?;
 
-        Ok(TimestampOutcome {
-            reply: reply.to_vec(),
-            metadata,
-        })
+        Ok(TimestampOutcome { reply, metadata })
     }
 }
 
@@ -358,6 +359,11 @@ fn build_metadata(
 pub fn validate_tsa_url(value: &str) -> Result<()> {
     let parsed = url::Url::parse(value)
         .map_err(|error| SignerError::Timestamp(format!("invalid TSA URL: {error}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(SignerError::Timestamp(
+            "TSA URLs must not contain credentials".to_string(),
+        ));
+    }
     match parsed.scheme() {
         "https" => Ok(()),
         "http" => {
@@ -890,6 +896,7 @@ pub(crate) mod tests {
         assert!(validate_tsa_url("http://127.0.0.1:8318").is_ok());
         assert!(validate_tsa_url("http://tsa.example.com").is_err());
         assert!(validate_tsa_url("ftp://tsa.example.com").is_err());
+        assert!(validate_tsa_url("https://user:secret@tsa.example.com").is_err());
     }
 
     #[tokio::test]
@@ -961,5 +968,38 @@ pub(crate) mod tests {
             .body
             .windows(32)
             .any(|window| window == imprint.as_slice()));
+    }
+
+    #[tokio::test]
+    async fn does_not_follow_tsa_redirects() {
+        use axum::http::{header, StatusCode};
+        use axum::routing::post;
+        use axum::Router;
+
+        let app = Router::new().route(
+            "/",
+            post(|| async {
+                (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, "/reply")],
+                    "redirect",
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock TSA");
+        let addr = listener.local_addr().expect("mock TSA addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = TimestampClient::new(&format!("http://{addr}/"), Duration::from_secs(5))
+            .expect("client");
+        let error = client
+            .stamp_with_nonce(b"redirected", 7)
+            .await
+            .expect_err("redirects must not be followed");
+        assert!(error.to_string().contains("HTTP 302"), "{error}");
     }
 }
