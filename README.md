@@ -231,10 +231,28 @@ Recomputing from its stored SWM quads matched that root, the computed
 `eip712Digest` matched `0xd548b47a...`, and the compact seal signature recovered
 the node author `0x328a9eea0369c8f0f6e7a82c3aaa84d22031de4f`.
 
+### On-chain cross-check
+
+`dkg-verify-onchain` reads live `DKGKnowledgeAssets` state over EVM JSON-RPC. It
+checks `eth_chainId`, the latest entry of `getMerkleRoots(kaId)`, and the ERC-721
+`ownerOf(kaId)`:
+
+```powershell
+cargo run -- dkg-verify-onchain --seal .\seal.json `
+  --rpc-url https://sepolia.base.org `
+  --storage-contract 0x<DKGKnowledgeAssets> `
+  --expected-owner 0x<expected-nft-owner>
+```
+
+`kaId` is the packed `reservedKaId` from the seal. `--expected-owner` defaults to
+the seal author. The command is covered by a mock JSON-RPC test (chain id, root
+stack, owner, tampered root/owner) but has not yet been run against a funded
+testnet deployment.
+
 Current limits: private subtrees must be supplied with `--private-root`; the
 verifier expects DKG-canonical N-Triples terms (the node's own store output) and
-does not reimplement the full XSD value-space canonicalizer; the on-chain
-KAv10 event, UAL owner and NFT ownership checks are not implemented yet.
+does not reimplement the full XSD value-space canonicalizer; a full KAv10
+`KnowledgeAssetCreated` event replay is not implemented yet.
 
 ## Companion evidence bundle
 
@@ -423,6 +441,7 @@ stability, trust-store upsert/revoke, evidence-bundle round-trip/tamper,
 wallet-signed EIP-712 bindings (including a digest vector generated with
 ethers v6), binding tamper/author mismatch, signed revocation, DKG binding and
 revocation lookup, V10 Merkle root vectors, AuthorAttestation digest and compact
-signature recovery, SWM quad and `_meta` seal fetch, companion DKG quad
-generation, mock DKG lifecycle publishing, async publisher job polling and
-oversized/invalid inputs.
+signature recovery, SWM quad and `_meta` seal fetch, on-chain root/owner
+cross-check against a mock JSON-RPC server, companion DKG quad generation, mock
+DKG lifecycle publishing, async publisher job polling and oversized/invalid
+inputs.
