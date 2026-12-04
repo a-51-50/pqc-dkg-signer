@@ -70,12 +70,55 @@ impl CompanionPlan {
             quads.push(quad(&subject, "pqcDataUal", rdf_literal(ual)));
         }
 
+        Self::from_quads(
+            context_graph_id,
+            ka_name,
+            bundle_hash,
+            subject,
+            bundle.data.author_address.clone(),
+            quads,
+        )
+    }
+
+    /// Builds a companion publish plan from already prepared quads. This is the
+    /// generic path used by evidence bundles and wallet-signed key bindings.
+    pub fn from_quads(
+        context_graph_id: &str,
+        ka_name: String,
+        bundle_hash: String,
+        subject: String,
+        author_address: String,
+        quads: Vec<DkgQuad>,
+    ) -> Result<Self> {
+        let context_graph_id = context_graph_id.trim();
+        if context_graph_id.is_empty() || context_graph_id.len() > 512 {
+            return Err(SignerError::Dkg(
+                "contextGraphId must be 1..=512 characters".to_string(),
+            ));
+        }
+        validate_ka_name(&ka_name)?;
+        if !bundle_hash.starts_with("sha256:") || bundle_hash.len() != 71 {
+            return Err(SignerError::Dkg(
+                "companion hash must be sha256:<64 hex>".to_string(),
+            ));
+        }
+        if subject.is_empty() || subject.len() > 1024 {
+            return Err(SignerError::Dkg(
+                "companion subject must be 1..=1024 characters".to_string(),
+            ));
+        }
+        if quads.is_empty() || quads.len() > 5000 {
+            return Err(SignerError::Dkg(
+                "companion quads must contain 1..=5000 entries".to_string(),
+            ));
+        }
+        crate::types::validate_address(&author_address, "companion authorAddress")?;
         Ok(Self {
             context_graph_id: context_graph_id.to_string(),
             ka_name,
             bundle_hash,
             subject,
-            author_address: bundle.data.author_address.clone(),
+            author_address,
             quads,
         })
     }
@@ -147,6 +190,11 @@ pub struct PublishReport {
     pub finalize: Value,
     pub share: Value,
     pub publish: Value,
+}
+
+/// Publishes any companion plan (evidence bundle, key binding, revocation).
+pub async fn publish_plan(plan: &CompanionPlan, config: &PublishConfig) -> Result<PublishReport> {
+    publish_bundle(plan, config).await
 }
 
 pub async fn publish_bundle(plan: &CompanionPlan, config: &PublishConfig) -> Result<PublishReport> {

@@ -435,6 +435,18 @@ pub struct TrustedKey {
     pub revoked: bool,
     #[serde(default)]
     pub label: Option<String>,
+    /// SHA-256 of the signed `DkgPqcKeyBinding` JSON this entry came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_sha256: Option<String>,
+    /// EIP-712 digest covered by the author wallet's binding signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_eip712_digest: Option<String>,
+    /// When a signed revocation took effect. Absent on a local-only revoke.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<String>,
+    /// SHA-256 of the signed `DkgPqcKeyRevocation` JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation_sha256: Option<String>,
 }
 
 impl Default for TrustStore {
@@ -499,6 +511,9 @@ impl TrustStore {
                 ))
             })?;
         key.revoked = true;
+        if key.revoked_at.is_none() {
+            key.revoked_at = Some(now_rfc3339()?);
+        }
         Ok(())
     }
 
@@ -538,6 +553,18 @@ impl TrustedKey {
         if let Some(valid_until) = &self.valid_until {
             parse_rfc3339(valid_until, "trustStore.validUntil")?;
         }
+        if let Some(binding_sha256) = &self.binding_sha256 {
+            validate_sha256(binding_sha256, "trustStore.bindingSha256")?;
+        }
+        if let Some(digest) = &self.binding_eip712_digest {
+            validate_hex32(digest, "trustStore.bindingEip712Digest")?;
+        }
+        if let Some(revoked_at) = &self.revoked_at {
+            parse_rfc3339(revoked_at, "trustStore.revokedAt")?;
+        }
+        if let Some(revocation_sha256) = &self.revocation_sha256 {
+            validate_sha256(revocation_sha256, "trustStore.revocationSha256")?;
+        }
         Ok(())
     }
 
@@ -549,16 +576,46 @@ impl TrustedKey {
         ))
     }
 
+    /// Current-state policy: the key is inside its validity window and no
+    /// revocation is in effect yet. A revocation dated in the future does not
+    /// invalidate the key before that instant.
     pub fn is_active(&self, now: OffsetDateTime, skew: Duration) -> bool {
         if self.revoked {
+            let Ok(revoked_at) = self.revoked_at_parsed() else {
+                return false;
+            };
+            if now + time::Duration::seconds(skew.as_secs() as i64) < revoked_at {
+                return self.within_window(now, skew);
+            }
             return false;
         }
+        self.within_window(now, skew)
+    }
+
+    /// Historical policy: was this key valid at `instant`? A later revocation
+    /// does not erase signatures the key made while it was valid.
+    pub fn covers_at(&self, instant: OffsetDateTime, skew: Duration) -> bool {
+        if self.revoked {
+            match self
+                .revoked_at
+                .as_deref()
+                .map(|value| OffsetDateTime::parse(value, &Rfc3339))
+            {
+                Some(Ok(revoked_at))
+                    if instant + time::Duration::seconds(skew.as_secs() as i64) < revoked_at => {}
+                _ => return false,
+            }
+        }
+        self.within_window(instant, skew)
+    }
+
+    fn within_window(&self, instant: OffsetDateTime, skew: Duration) -> bool {
         let skew_secs = skew.as_secs() as i64;
         if let Some(valid_from) = &self.valid_from {
             let Ok(valid_from) = OffsetDateTime::parse(valid_from, &Rfc3339) else {
                 return false;
             };
-            if now + time::Duration::seconds(skew_secs) < valid_from {
+            if instant + time::Duration::seconds(skew_secs) < valid_from {
                 return false;
             }
         }
@@ -566,11 +623,21 @@ impl TrustedKey {
             let Ok(valid_until) = OffsetDateTime::parse(valid_until, &Rfc3339) else {
                 return false;
             };
-            if now - time::Duration::seconds(skew_secs) > valid_until {
+            if instant - time::Duration::seconds(skew_secs) > valid_until {
                 return false;
             }
         }
         true
+    }
+
+    fn revoked_at_parsed(&self) -> Result<OffsetDateTime> {
+        match &self.revoked_at {
+            Some(value) => OffsetDateTime::parse(value, &Rfc3339)
+                .map_err(|error| SignerError::Time(format!("trustStore.revokedAt: {error}"))),
+            None => Err(SignerError::Trust(
+                "trusted key is revoked without a revocation timestamp".to_string(),
+            )),
+        }
     }
 }
 
@@ -625,6 +692,18 @@ pub fn normalize_hex32(value: &str, field: &str) -> Result<String> {
         )));
     }
     Ok(format!("0x{}", raw.to_ascii_lowercase()))
+}
+
+pub fn validate_sha256(value: &str, field: &str) -> Result<()> {
+    let raw = value
+        .strip_prefix("sha256:")
+        .ok_or_else(|| SignerError::InvalidSeal(format!("{field} must be sha256:<64 hex>")))?;
+    if raw.len() != 64 || !raw.chars().all(|character| character.is_ascii_hexdigit()) {
+        return Err(SignerError::InvalidSeal(format!(
+            "{field} must be sha256:<64 hex>"
+        )));
+    }
+    Ok(())
 }
 
 pub fn validate_hex32(value: &str, field: &str) -> Result<()> {

@@ -10,6 +10,9 @@ pub enum SignerError {
     #[error("invalid PQC attestation: {0}")]
     InvalidAttestation(String),
 
+    #[error("invalid PQC key binding: {0}")]
+    InvalidBinding(String),
+
     #[error("unsupported profile: {0}")]
     UnsupportedProfile(String),
 

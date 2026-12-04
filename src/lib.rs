@@ -8,25 +8,33 @@
 //! context. The proof is intended to live in a companion evidence bundle or a
 //! later DKG seal extension, never inside the Merkle root it signs.
 
+pub mod binding;
 pub mod bundle;
 pub mod dkg;
 pub mod error;
 pub mod keyfile;
 pub mod keys;
+pub mod remote;
 pub mod types;
 
+pub use binding::{
+    verify_wallet_signature, PqcKeyBinding, PqcKeyRevocation, EIP712_DOMAIN_NAME,
+    EIP712_DOMAIN_VERSION, EIP712_VERIFYING_CONTRACT, KEY_BINDING_TYPE, KEY_BINDING_VERSION,
+    KEY_REVOCATION_TYPE, KEY_REVOCATION_VERSION,
+};
 pub use bundle::{
     data_ref_matches_proof, proof_key_id_is_consistent, public_key_hash_from_attestation,
     validate_bundle_reference, BundleReport, EvidenceBundle, EvidenceDataRef, TrustSnapshot,
     BUNDLE_TYPE, BUNDLE_VERSION,
 };
 pub use dkg::{
-    publish_async, publish_bundle, CompanionPlan, CompanionUrls, DkgQuad, PublishConfig,
-    PublishReport, DEFAULT_PROXY_URL,
+    publish_async, publish_bundle, publish_plan, CompanionPlan, CompanionUrls, DkgQuad,
+    PublishConfig, PublishReport, DEFAULT_PROXY_URL,
 };
 pub use error::{Result, SignerError};
 pub use keyfile::KeyFile;
 pub use keys::PqcKeyPair;
+pub use remote::{fetch_key_binding, fetch_key_revocation, RemoteConfig};
 pub use types::{
     key_id_for, now_rfc3339, parse_rfc3339, supported_profiles, DkgSeal, PqcSealAttestation,
     Profile, SignOptions, TrustStore, TrustedKey, VerificationPolicy, VerificationReport,
