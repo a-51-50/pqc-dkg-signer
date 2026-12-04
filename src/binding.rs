@@ -378,6 +378,60 @@ impl PqcKeyBinding {
     pub fn subject(&self) -> String {
         binding_subject(&self.key_id)
     }
+
+    /// Builds the two unsigned artifacts for a key rotation: a new binding for
+    /// the same author/chain and a revocation of the old key. Both still need
+    /// the author wallet's signature.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rotation_plan(
+        old: &PqcKeyBinding,
+        new_profile: Profile,
+        new_public_key: &[u8],
+        valid_from: Option<String>,
+        valid_until: Option<String>,
+        revoked_at: String,
+        reason: Option<String>,
+    ) -> Result<(PqcKeyBinding, PqcKeyRevocation)> {
+        old.validate_signed()?;
+        if new_public_key.len() != new_profile.public_key_len() {
+            return Err(SignerError::InvalidBinding(format!(
+                "new public key length {} does not match profile {}",
+                new_public_key.len(),
+                new_profile.as_str()
+            )));
+        }
+        let new_key_id = key_id_for(new_profile, new_public_key);
+        if new_key_id.eq_ignore_ascii_case(&old.key_id) {
+            return Err(SignerError::InvalidBinding(
+                "rotation key must differ from the current key".to_string(),
+            ));
+        }
+        let revoked_at_time = parse_rfc3339(&revoked_at, "revokedAt")?;
+        let old_created = parse_rfc3339(&old.created, "old.created")?;
+        if revoked_at_time < old_created {
+            return Err(SignerError::InvalidBinding(
+                "revokedAt must not be before the old binding was created".to_string(),
+            ));
+        }
+        let new_binding = PqcKeyBinding::new(
+            &old.author_address,
+            new_profile,
+            new_public_key,
+            old.chain_id,
+            valid_from,
+            valid_until,
+            Some(key_revocation_subject(&new_key_id)),
+            None,
+        )?;
+        let revocation = PqcKeyRevocation::new(
+            &old.author_address,
+            &old.key_id,
+            revoked_at,
+            reason.or_else(|| Some("key rotation".to_string())),
+            old.chain_id,
+        )?;
+        Ok((new_binding, revocation))
+    }
 }
 
 /// A wallet-signed revocation of one PQC key. It is effective from `revokedAt`.
@@ -893,6 +947,48 @@ mod tests {
             key.revocation_sha256,
             Some(revocation.revocation_hash().unwrap())
         );
+    }
+
+    #[test]
+    fn rotation_plan_binds_new_key_and_revokes_old() {
+        let old_unsigned = test_binding();
+        let old = old_unsigned
+            .clone()
+            .with_signature(&wallet_sign(&old_unsigned.eip712_digest_bytes().unwrap()))
+            .unwrap();
+        let new_public_key = vec![0x43u8; Profile::MlDsa65.public_key_len()];
+        let (new_binding, revocation) = PqcKeyBinding::rotation_plan(
+            &old,
+            Profile::MlDsa65,
+            &new_public_key,
+            Some("2026-06-01T00:00:00Z".to_string()),
+            Some("2031-06-01T00:00:00Z".to_string()),
+            "2026-06-01T00:00:00Z".to_string(),
+            Some("planned rotation".to_string()),
+        )
+        .unwrap();
+        assert_ne!(new_binding.key_id, old.key_id);
+        assert_eq!(new_binding.author_address, old.author_address);
+        assert_eq!(new_binding.chain_id, old.chain_id);
+        assert_eq!(revocation.key_id, old.key_id);
+        assert_eq!(
+            new_binding.revocation_uri.as_deref(),
+            Some(key_revocation_subject(&new_binding.key_id).as_str())
+        );
+        let signature = wallet_sign(&new_binding.eip712_digest_bytes().unwrap());
+        new_binding.validate_signed().unwrap_err();
+        new_binding
+            .clone()
+            .with_signature(&signature)
+            .unwrap()
+            .validate_signed()
+            .unwrap();
+        let revocation_signature = wallet_sign(&revocation.eip712_digest_bytes().unwrap());
+        revocation
+            .with_signature(&revocation_signature)
+            .unwrap()
+            .validate_signed()
+            .unwrap();
     }
 
     #[test]

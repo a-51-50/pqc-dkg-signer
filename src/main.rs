@@ -247,6 +247,32 @@ enum Command {
         #[arg(long)]
         trust: PathBuf,
     },
+    /// Create unsigned new-binding and old-revocation artifacts for a rotation.
+    KeyBindingRotatePlan {
+        #[arg(long)]
+        old_binding: PathBuf,
+        #[arg(long)]
+        new_key: PathBuf,
+        #[arg(long)]
+        valid_from: Option<String>,
+        #[arg(long)]
+        valid_until: Option<String>,
+        #[arg(long)]
+        revoked_at: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        out_dir: PathBuf,
+    },
+    /// Apply a signed rotation to a trust store after both wallet signatures.
+    KeyBindingRotateApply {
+        #[arg(long)]
+        old_revocation: PathBuf,
+        #[arg(long)]
+        new_binding: PathBuf,
+        #[arg(long)]
+        trust: PathBuf,
+    },
     /// Create a companion evidence bundle from a seal and proof.
     BundleCreate {
         #[arg(long)]
@@ -906,6 +932,96 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 revocation.author_address, revocation.key_id
             );
             println!("revokedAt: {}", revocation.revoked_at);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyBindingRotatePlan {
+            old_binding,
+            new_key,
+            valid_from,
+            valid_until,
+            revoked_at,
+            reason,
+            out_dir,
+        } => {
+            let old: PqcKeyBinding = read_json(&old_binding)?;
+            old.validate_signed()?;
+            let (profile, public_key) = KeyFile::read_public(&new_key)?;
+            let revoked_at = revoked_at.unwrap_or(now_rfc3339()?);
+            let (new_binding, revocation) = PqcKeyBinding::rotation_plan(
+                &old,
+                profile,
+                &public_key,
+                valid_from,
+                valid_until,
+                revoked_at,
+                reason,
+            )?;
+            fs::create_dir_all(&out_dir)?;
+            let new_binding_path = out_dir.join("binding-new.json");
+            let new_binding_typed = out_dir.join("binding-new-typed-data.json");
+            let revocation_path = out_dir.join("revocation-old.json");
+            let revocation_typed = out_dir.join("revocation-old-typed-data.json");
+            fs::write(&new_binding_path, new_binding.to_json_pretty()?)?;
+            fs::write(
+                &new_binding_typed,
+                serde_json::to_string_pretty(&new_binding.typed_data()?)?,
+            )?;
+            fs::write(&revocation_path, serde_json::to_string_pretty(&revocation)?)?;
+            fs::write(
+                &revocation_typed,
+                serde_json::to_string_pretty(&revocation.typed_data())?,
+            )?;
+            fs::write(
+                out_dir.join("rotation.json"),
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "authorAddress": old.author_address,
+                    "chainId": old.chain_id,
+                    "oldKeyId": old.key_id,
+                    "newKeyId": new_binding.key_id,
+                    "oldBindingHash": old.binding_hash()?,
+                    "newBindingHash": new_binding.binding_hash()?,
+                    "oldRevocationHash": revocation.revocation_hash()?,
+                    "revokedAt": revocation.revoked_at,
+                }))?,
+            )?;
+            println!("outDir: {}", out_dir.display());
+            println!("oldKeyId: {}", old.key_id);
+            println!("newKeyId: {}", new_binding.key_id);
+            println!("1. sign binding-new-typed-data.json in the author wallet");
+            println!("2. sign revocation-old-typed-data.json in the author wallet");
+            println!("3. key-binding-sign --binding binding-new.json --signature ...");
+            println!("4. key-binding-revoke-sign --revocation revocation-old.json --signature ...");
+            println!("5. key-binding-rotate-apply --old-revocation <signed> --new-binding <signed> --trust <store>");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyBindingRotateApply {
+            old_revocation,
+            new_binding,
+            trust,
+        } => {
+            let revocation: PqcKeyRevocation = read_json(&old_revocation)?;
+            let new_binding: PqcKeyBinding = read_json(&new_binding)?;
+            revocation.validate_signed()?;
+            new_binding.validate_signed()?;
+            if !revocation
+                .author_address
+                .eq_ignore_ascii_case(&new_binding.author_address)
+            {
+                return Err("rotation artifacts have different authors".into());
+            }
+            if revocation.chain_id != new_binding.chain_id {
+                return Err("rotation artifacts have different chain ids".into());
+            }
+            if revocation.key_id.eq_ignore_ascii_case(&new_binding.key_id) {
+                return Err("rotation revocation and new binding name the same key".into());
+            }
+            let mut store = read_trust_store(&trust)?;
+            revocation.apply_to_trust_store(&mut store)?;
+            store.upsert(new_binding.to_trusted_key(None)?)?;
+            fs::write(&trust, store.to_json_pretty()?)?;
+            println!("trust: {}", trust.display());
+            println!("revoked: {}", revocation.key_id);
+            println!("active: {}", new_binding.key_id);
             Ok(ExitCode::SUCCESS)
         }
         Command::BundleCreate {
