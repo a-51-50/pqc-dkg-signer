@@ -6,9 +6,10 @@ use pqc_dkg_signer::{
     render_evidence_report, sign_seal, supported_profiles, verify_attestation,
     verify_created_event, verify_onchain, verify_timestamp_reply, write_evidence_pack,
     CompanionPlan, DkgAuthorAttestation, DkgQuadTerms, DkgSeal, EvidenceBundle, KeyFile,
-    OnchainConfig, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation, PqcSealAttestation, Profile,
-    PublishConfig, RemoteConfig, SignOptions, TimestampClient, TimestampMetadata, TrustSnapshot,
-    TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
+    OnchainConfig, PackTimestampRef, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation,
+    PqcSealAttestation, Profile, PublishConfig, RemoteConfig, SignOptions, TimestampClient,
+    TimestampMetadata, TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy,
+    DEFAULT_PROXY_URL,
 };
 use sha2::Digest as _;
 use std::fs;
@@ -331,6 +332,12 @@ enum Command {
         author: Option<String>,
         #[arg(long)]
         allow_unbound: bool,
+        /// Raw RFC 3161 TimeStampResp to include and verify against bundle.json.
+        #[arg(long)]
+        tsr: Option<PathBuf>,
+        /// Timestamp metadata; defaults to `<tsr>.json`.
+        #[arg(long)]
+        timestamp_meta: Option<PathBuf>,
         #[arg(long)]
         out_dir: PathBuf,
         #[arg(long)]
@@ -1251,26 +1258,70 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             trust,
             author,
             allow_unbound,
+            tsr,
+            timestamp_meta,
             out_dir,
             force,
         } => {
-            let bundle: EvidenceBundle = read_json(&bundle)?;
+            let bundle_path = bundle;
+            let metadata = fs::metadata(&bundle_path)?;
+            if metadata.len() > MAX_JSON_BYTES {
+                return Err(format!(
+                    "{} is larger than the {} byte JSON limit",
+                    bundle_path.display(),
+                    MAX_JSON_BYTES
+                )
+                .into());
+            }
+            let bundle_bytes = fs::read(&bundle_path)?;
+            let bundle: EvidenceBundle = serde_json::from_slice(&bundle_bytes)
+                .map_err(|error| format!("{}: {error}", bundle_path.display()))?;
             let trust_store = match trust {
                 Some(path) => Some(read_trust_store(&path)?),
                 None => None,
             };
+            let timestamp = match tsr {
+                Some(tsr_path) => {
+                    let meta_path = timestamp_meta.unwrap_or_else(|| {
+                        let mut path = tsr_path.clone().into_os_string();
+                        path.push(".json");
+                        PathBuf::from(path)
+                    });
+                    let reply = fs::read(&tsr_path)?;
+                    let meta: TimestampMetadata = read_json(&meta_path)?;
+                    Some((reply, meta))
+                }
+                None => {
+                    if timestamp_meta.is_some() {
+                        return Err("--timestamp-meta requires --tsr".into());
+                    }
+                    None
+                }
+            };
+            let timestamp = timestamp.as_ref().map(|(reply, meta)| PackTimestampRef {
+                reply: reply.as_slice(),
+                metadata: meta,
+            });
             let policy = VerificationPolicy {
                 expected_author: author,
                 require_key_binding: !allow_unbound,
                 ..VerificationPolicy::default()
             };
             let report = bundle.verify(&policy, trust_store.as_ref());
-            let pack =
-                write_evidence_pack(&bundle, &report, trust_store.as_ref(), &out_dir, force)?;
+            let pack = write_evidence_pack(
+                &bundle,
+                &bundle_bytes,
+                &report,
+                trust_store.as_ref(),
+                timestamp,
+                &out_dir,
+                force,
+            )?;
             println!("pack: {}", pack.out_dir.display());
             println!("manifest: {}", pack.manifest.display());
             println!("files: {}", pack.files.len());
             println!("valid: {}", pack.valid);
+            println!("timestamp: {}", pack.timestamp);
             for error in &pack.errors {
                 println!("error: {error}");
             }

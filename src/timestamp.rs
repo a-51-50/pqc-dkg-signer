@@ -306,40 +306,51 @@ impl TimestampClient {
             )));
         }
 
-        let parsed = verify_timestamp_reply(&reply, &imprint, Some(nonce))?;
-        let token = parsed.token.as_deref().unwrap_or_default();
-        let tst_info = parsed.tst_info.as_ref();
-        let metadata = TimestampMetadata {
-            metadata_type: TIMESTAMP_METADATA_TYPE.to_string(),
-            version: TIMESTAMP_METADATA_VERSION,
-            tsa_url: self.url.clone(),
-            digest_algorithm: "sha256".to_string(),
-            message_imprint: hex::encode(imprint),
-            nonce: format!("{nonce:016x}"),
-            created_at: now_rfc3339()?,
-            request_sha256: format!("sha256:{}", hex::encode(Sha256::digest(&request))),
-            reply_sha256: format!("sha256:{}", hex::encode(Sha256::digest(&reply))),
-            request_bytes: request.len(),
-            reply_bytes: reply.len(),
-            content_type,
-            status: parsed.status,
-            status_text: parsed.status_text.join("; "),
-            granted: parsed.granted(),
-            token_present: !token.is_empty(),
-            token_bytes: token.len(),
-            token_sha256: format!("sha256:{}", hex::encode(Sha256::digest(token))),
-            token_imprint_matches: tst_info.is_some_and(|info| info.imprint == imprint),
-            token_nonce_matches: tst_info.is_some_and(|info| info.nonce == Some(nonce)),
-            token_gen_time: tst_info.map(|info| info.gen_time.clone()),
-            token_policy: tst_info.map(|info| info.policy.clone()),
-            token_serial_number: tst_info.map(|info| info.serial_number.clone()),
-        };
+        let metadata = build_metadata(&self.url, &request, &reply, &imprint, nonce, content_type)?;
 
         Ok(TimestampOutcome {
             reply: reply.to_vec(),
             metadata,
         })
     }
+}
+
+fn build_metadata(
+    tsa_url: &str,
+    request: &[u8],
+    reply: &[u8],
+    imprint: &[u8; 32],
+    nonce: u64,
+    content_type: String,
+) -> Result<TimestampMetadata> {
+    let parsed = verify_timestamp_reply(reply, imprint, Some(nonce))?;
+    let token = parsed.token.as_deref().unwrap_or_default();
+    let tst_info = parsed.tst_info.as_ref();
+    Ok(TimestampMetadata {
+        metadata_type: TIMESTAMP_METADATA_TYPE.to_string(),
+        version: TIMESTAMP_METADATA_VERSION,
+        tsa_url: tsa_url.to_string(),
+        digest_algorithm: "sha256".to_string(),
+        message_imprint: hex::encode(imprint),
+        nonce: format!("{nonce:016x}"),
+        created_at: now_rfc3339()?,
+        request_sha256: format!("sha256:{}", hex::encode(Sha256::digest(request))),
+        reply_sha256: format!("sha256:{}", hex::encode(Sha256::digest(reply))),
+        request_bytes: request.len(),
+        reply_bytes: reply.len(),
+        content_type,
+        status: parsed.status,
+        status_text: parsed.status_text.join("; "),
+        granted: parsed.granted(),
+        token_present: !token.is_empty(),
+        token_bytes: token.len(),
+        token_sha256: format!("sha256:{}", hex::encode(Sha256::digest(token))),
+        token_imprint_matches: tst_info.is_some_and(|info| info.imprint == *imprint),
+        token_nonce_matches: tst_info.is_some_and(|info| info.nonce == Some(nonce)),
+        token_gen_time: tst_info.map(|info| info.gen_time.clone()),
+        token_policy: tst_info.map(|info| info.policy.clone()),
+        token_serial_number: tst_info.map(|info| info.serial_number.clone()),
+    })
 }
 
 /// Rejects plaintext TSA URLs except for explicit loopback test servers.
@@ -700,7 +711,7 @@ impl<'a> DerReader<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
@@ -727,7 +738,7 @@ mod tests {
         der_sequence(&body)
     }
 
-    fn test_reply(imprint: &[u8; 32], nonce: u64, status: u8) -> Vec<u8> {
+    pub(crate) fn test_reply(imprint: &[u8; 32], nonce: u64, status: u8) -> Vec<u8> {
         let tst_info = test_tst_info(imprint, nonce);
         let econtent = der_sequence(&[
             tlv(0x06, TSTINFO_OID_CONTENT),
@@ -748,6 +759,18 @@ mod tests {
         } else {
             der_sequence(&[status_info, token])
         }
+    }
+
+    pub(crate) fn test_metadata(reply: &[u8], imprint: &[u8; 32], nonce: u64) -> TimestampMetadata {
+        build_metadata(
+            "http://127.0.0.1/tsa",
+            b"request",
+            reply,
+            imprint,
+            nonce,
+            TIMESTAMP_REPLY_CONTENT_TYPE.to_string(),
+        )
+        .expect("timestamp metadata")
     }
 
     #[test]

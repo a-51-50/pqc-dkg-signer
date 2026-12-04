@@ -52,7 +52,10 @@ pub use keys::PqcKeyPair;
 pub use onchain::{
     verify_created_event, verify_onchain, CreatedEventReport, OnchainConfig, OnchainReport,
 };
-pub use pack::{write_evidence_pack, PackFile, PackReport, PACK_TYPE, PACK_VERSION};
+pub use pack::{
+    write_evidence_pack, PackFile, PackReport, PackTimestamp, PackTimestampRef, PACK_TYPE,
+    PACK_VERSION,
+};
 pub use remote::{
     fetch_author_signature, fetch_ka_quads, fetch_key_binding, fetch_key_revocation,
     ka_number_from_reserved, RemoteConfig,

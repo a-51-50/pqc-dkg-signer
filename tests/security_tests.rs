@@ -957,12 +957,22 @@ fn evidence_report_renders_and_escapes_html() {
 fn evidence_pack_writes_manifest_and_hashes() {
     use sha2::{Digest, Sha256};
     let (bundle, trust) = evidence_bundle();
+    let bundle_bytes = bundle.to_json_pretty().expect("bundle JSON").into_bytes();
     let report = bundle.verify(&VerificationPolicy::default(), Some(&trust));
     assert!(report.is_valid, "{:?}", report);
     let dir = tempfile::tempdir().expect("temp dir");
-    let pack = write_evidence_pack(&bundle, &report, Some(&trust), dir.path(), false)
-        .expect("evidence pack");
+    let pack = write_evidence_pack(
+        &bundle,
+        &bundle_bytes,
+        &report,
+        Some(&trust),
+        None,
+        dir.path(),
+        false,
+    )
+    .expect("evidence pack");
     assert!(pack.valid);
+    assert!(!pack.timestamp);
     assert!(pack.files.len() >= 6);
     for file in &pack.files {
         let bytes = std::fs::read(dir.path().join(&file.name)).expect("pack file");
@@ -973,6 +983,20 @@ fn evidence_pack_writes_manifest_and_hashes() {
         serde_json::from_slice(&std::fs::read(&pack.manifest).expect("manifest")).expect("JSON");
     assert_eq!(manifest["type"], "DkgPqcEvidencePack");
     assert_eq!(manifest["verification"]["valid"], true);
+    assert_eq!(
+        manifest["bundleFileSha256"],
+        format!("sha256:{}", hex::encode(Sha256::digest(&bundle_bytes)))
+    );
+    assert!(manifest["timestamp"].is_null());
     assert!(manifest["files"].as_array().unwrap().len() >= 6);
-    assert!(write_evidence_pack(&bundle, &report, Some(&trust), dir.path(), false).is_err());
+    assert!(write_evidence_pack(
+        &bundle,
+        &bundle_bytes,
+        &report,
+        Some(&trust),
+        None,
+        dir.path(),
+        false
+    )
+    .is_err());
 }
