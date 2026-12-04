@@ -2,7 +2,8 @@ use crate::bundle::EvidenceBundle;
 use crate::error::{Result, SignerError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::time::sleep;
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -88,6 +89,7 @@ impl CompanionPlan {
             finalize: format!("{base}/api/knowledge-assets/{name}/wm/finalize"),
             share: format!("{base}/api/knowledge-assets/{name}/swm/share"),
             publish: format!("{base}/api/knowledge-assets/{name}/vm/publish"),
+            publish_async: format!("{base}/api/knowledge-assets/{name}/vm/publish-async"),
         }
     }
 }
@@ -99,6 +101,7 @@ pub struct CompanionUrls {
     pub finalize: String,
     pub share: String,
     pub publish: String,
+    pub publish_async: String,
 }
 
 #[derive(Clone)]
@@ -107,6 +110,9 @@ pub struct PublishConfig {
     pub proxy_token: Option<Zeroizing<String>>,
     pub timeout: Duration,
     pub stage_only: bool,
+    pub publish_async: bool,
+    pub poll_interval: Duration,
+    pub wait_timeout: Duration,
 }
 
 impl std::fmt::Debug for PublishConfig {
@@ -119,6 +125,9 @@ impl std::fmt::Debug for PublishConfig {
             )
             .field("timeout", &self.timeout)
             .field("stage_only", &self.stage_only)
+            .field("publish_async", &self.publish_async)
+            .field("poll_interval", &self.poll_interval)
+            .field("wait_timeout", &self.wait_timeout)
             .finish()
     }
 }
@@ -130,6 +139,9 @@ pub struct PublishReport {
     pub bundle_hash: String,
     pub subject: String,
     pub stage_only: bool,
+    pub publish_async: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
     pub create: Value,
     pub write: Value,
     pub finalize: Value,
@@ -196,16 +208,31 @@ pub async fn publish_bundle(plan: &CompanionPlan, config: &PublishConfig) -> Res
     )
     .await?;
 
-    let publish = if config.stage_only {
-        Value::Null
-    } else {
-        post_json(
+    let (publish, job_id) = if config.stage_only {
+        (Value::Null, None)
+    } else if config.publish_async {
+        let started = post_json(
             &client,
-            &urls.publish,
+            &urls.publish_async,
             token,
             &json!({ "contextGraphId": plan.context_graph_id }),
         )
-        .await?
+        .await?;
+        let job_id = extract_job_id(&started)
+            .ok_or_else(|| SignerError::Dkg("publish-async returned no job id".to_string()))?;
+        let job = wait_for_job(&client, config, token, &job_id).await?;
+        (job, Some(job_id))
+    } else {
+        (
+            post_json(
+                &client,
+                &urls.publish,
+                token,
+                &json!({ "contextGraphId": plan.context_graph_id }),
+            )
+            .await?,
+            None,
+        )
     };
 
     Ok(PublishReport {
@@ -213,12 +240,83 @@ pub async fn publish_bundle(plan: &CompanionPlan, config: &PublishConfig) -> Res
         bundle_hash: plan.bundle_hash.clone(),
         subject: plan.subject.clone(),
         stage_only: config.stage_only,
+        publish_async: config.publish_async,
+        job_id,
         create,
         write,
         finalize,
         share,
         publish,
     })
+}
+
+fn extract_job_id(value: &Value) -> Option<String> {
+    value
+        .get("jobId")
+        .or_else(|| value.pointer("/job/id"))
+        .or_else(|| value.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+async fn wait_for_job(
+    client: &reqwest::Client,
+    config: &PublishConfig,
+    token: Option<&str>,
+    job_id: &str,
+) -> Result<Value> {
+    let deadline = Instant::now() + config.wait_timeout;
+    let base = config.base_url.as_str().trim_end_matches('/');
+    let url = format!("{base}/api/publisher/job?id={job_id}");
+    loop {
+        if Instant::now() >= deadline {
+            return Err(SignerError::Dkg(format!(
+                "publish job {job_id} did not finish within {:?}",
+                config.wait_timeout
+            )));
+        }
+        let job = get_json(client, &url, token).await?;
+        let status = job
+            .pointer("/job/status")
+            .or_else(|| job.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match status {
+            "finalized" | "confirmed" | "succeeded" | "published" => return Ok(job),
+            "failed" | "cancelled" | "rejected" => {
+                return Err(SignerError::Dkg(format!(
+                    "publish job {job_id} ended in status {status}: {job}"
+                )))
+            }
+            _ => sleep(config.poll_interval).await,
+        }
+    }
+}
+
+async fn get_json(client: &reqwest::Client, url: &str, proxy_token: Option<&str>) -> Result<Value> {
+    let mut request = client.get(url);
+    if let Some(token) = proxy_token {
+        request = request.header("x-pqc-proxy-token", token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| SignerError::Dkg(format!("GET {url}: {error}")))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|error| SignerError::Dkg(format!("GET {url}: body: {error}")))?;
+    if !status.is_success() {
+        let detail = text.chars().take(512).collect::<String>();
+        return Err(SignerError::Dkg(format!(
+            "GET {url} returned {status}: {detail}"
+        )));
+    }
+    if text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_str(&text).or(Ok(Value::String(text)))
 }
 
 async fn post_json(
