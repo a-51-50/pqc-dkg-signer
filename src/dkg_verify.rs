@@ -234,7 +234,7 @@ fn v10_tree_root(mut leaves: Vec<[u8; 32]>) -> [u8; 32] {
         return [0u8; 32];
     }
     while leaves.len() > 1 {
-        if leaves.len() % 2 != 0 {
+        if !leaves.len().is_multiple_of(2) {
             let last = *leaves.last().expect("non-empty");
             leaves.push(last);
         }

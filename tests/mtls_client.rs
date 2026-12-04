@@ -52,7 +52,7 @@ fn issued(
     }
     params.extended_key_usages = vec![usage];
     let key = KeyPair::generate().expect("leaf key");
-    let cert = params.signed_by(&key, &*ca).expect("leaf cert");
+    let cert = params.signed_by(&key, ca).expect("leaf cert");
     (cert, key)
 }
 
