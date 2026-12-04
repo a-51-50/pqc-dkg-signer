@@ -534,6 +534,40 @@ signature and TSA chain require `openssl ts -verify` or a CMS verifier.
 mod tests {
     use super::*;
     use crate::timestamp::tests::{test_metadata, test_reply};
+    use serde_json::{json, Value};
+
+    #[test]
+    fn pack_timestamp_manifest_is_verified() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bundle_bytes = b"exact bundle bytes";
+        let imprint: [u8; 32] = Sha256::digest(bundle_bytes).into();
+        let nonce = 42;
+        let reply = test_reply(&imprint, nonce, 0);
+        let metadata = test_metadata(&reply, &imprint, nonce);
+        fs::write(dir.path().join("timestamp.tsr"), &reply).expect("write tsr");
+        fs::write(
+            dir.path().join("timestamp.json"),
+            serde_json::to_vec_pretty(&metadata).expect("metadata JSON"),
+        )
+        .expect("write metadata");
+        let manifest: Value = json!({
+            "timestamp": {
+                "granted": true,
+                "tokenSha256": metadata.token_sha256,
+                "replySha256": metadata.reply_sha256,
+            }
+        });
+        verify_pack_timestamp(dir.path(), bundle_bytes, &manifest).expect("timestamp binding");
+
+        let mut tampered = manifest.clone();
+        tampered["timestamp"]["tokenSha256"] = json!(format!("sha256:{}", "00".repeat(32)));
+        assert!(verify_pack_timestamp(dir.path(), bundle_bytes, &tampered).is_err());
+        assert!(verify_pack_timestamp(dir.path(), b"different bundle", &manifest).is_err());
+
+        let mut not_granted = manifest;
+        not_granted["timestamp"]["granted"] = json!(false);
+        assert!(verify_pack_timestamp(dir.path(), bundle_bytes, &not_granted).is_err());
+    }
 
     #[test]
     fn timestamp_must_cover_the_exact_bundle_bytes() {
