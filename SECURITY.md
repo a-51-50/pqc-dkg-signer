@@ -49,6 +49,9 @@ Include:
 - The verifier expects DKG-canonical N-Triples terms and does not reimplement
   the full XSD value-space canonicalizer for arbitrary input.
 - `--allow-unbound` is integrity-only and must not be used for evidence.
+- The RFC 3161 client checks the granted status, message imprint and nonce. It
+  does not validate the CMS token signature or the TSA certificate chain; use
+  `openssl ts -verify` with a trusted TSA CA for that.
 - The proxy's `--allow-plaintext-upstream` mode is loopback development only.
 
 ## Response

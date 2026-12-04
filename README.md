@@ -340,6 +340,40 @@ aid, not a signature.
 An invalid bundle still produces a pack with a `FAIL` verdict and exits `2`.
 Use `--force` to overwrite an existing pack.
 
+## RFC 3161 timestamps
+
+`bundle-timestamp` requests a standard RFC 3161 timestamp token over the exact
+bundle file bytes and stores the raw DER reply plus metadata:
+
+```powershell
+cargo run -- bundle-timestamp --bundle .\bundle.json `
+  --tsa-url https://tsa.example.com --out .\bundle.tsr
+```
+
+The default metadata path is `<out>.json`. The metadata records the SHA-256
+message imprint, nonce, TSA URL, status, token hash, token policy, serial
+number and `genTime`.
+
+`bundle-timestamp-verify` re-reads the bundle and `.tsr`, recomputes the
+imprint, checks the nonce, and cross-checks the metadata hashes:
+
+```powershell
+cargo run -- bundle-timestamp-verify --bundle .\bundle.json `
+  --tsr .\bundle.tsr --meta .\bundle.tsr.json
+```
+
+Security properties and limits:
+
+- The TSA must grant the request and return a token that covers the exact
+  bundle bytes and the request nonce. Otherwise the command fails.
+- Plaintext TSA URLs are rejected except for `127.0.0.1`, `::1` and
+  `localhost` test servers. Remote TSAs must use HTTPS.
+- The client does not attach the DKG proxy mTLS identity to TSA traffic.
+- The CMS signature of the token and the TSA certificate chain are **not**
+  verified locally. Keep the `.tsr` and validate it with
+  `openssl ts -verify -in bundle.tsr -data bundle.json -CAfile <tsa-ca.pem>`
+  when a trusted TSA chain is required.
+
 ## Publishing the companion KA
 
 `bundle-publish` creates a companion DKG V10 Knowledge Asset through the local
@@ -554,8 +588,9 @@ uint256 boundary encoding, AuthorAttestation digest and compact signature
 recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
 `KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
 DKG quad generation, printable evidence report rendering and HTML escaping,
-portable evidence pack manifests and file hashes, NIST ACVP ML-DSA-65
-keyGen/sigGen/sigVer vectors, RustCrypto and PQClean
-cross-implementation interop, an HTTPS/mTLS proxy client handshake over
+portable evidence pack manifests and file hashes, RFC 3161 request DER,
+granted/rejected reply parsing, imprint and nonce binding, a loopback TSA HTTP
+round-trip, NIST ACVP ML-DSA-65 keyGen/sigGen/sigVer vectors, RustCrypto and
+PQClean cross-implementation interop, an HTTPS/mTLS proxy client handshake over
 X25519MLKEM768, mock DKG lifecycle publishing, async publisher job polling and
 oversized/invalid inputs.
