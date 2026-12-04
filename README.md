@@ -376,6 +376,20 @@ cargo run -- bundle-publish --bundle .\bundle.json --trust .\trust.json `
 A failed status or malformed response stops the sequence and reports the
 failing route.
 
+For an mTLS-enabled proxy, use an `https://` proxy URL and provide the private
+CA and combined client certificate+key PEM:
+
+```powershell
+$env:DKG_PQC_PROXY_CA = ".\certs\proxy-ca.pem"
+$env:DKG_PQC_PROXY_IDENTITY = ".\certs\agent-client.pem"  # cert + key in one PEM
+cargo run -- bundle-publish --bundle .\bundle.json --trust .\trust.json `
+  --context-graph "cg:evidence" --proxy https://127.0.0.1:9443
+```
+
+The same variables apply to `key-binding-publish`, `key-binding-fetch`,
+`bundle-verify-online` and `dkg-verify-online`. A missing or malformed PEM file
+fails closed before the request is sent.
+
 ## What is signed
 
 The canonical encoding is a deterministic, length-prefixed binary envelope:
