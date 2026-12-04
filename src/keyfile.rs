@@ -17,6 +17,7 @@ const KEY_LEN: usize = 32;
 const ARGON2_MEMORY_KIB: u32 = 64 * 1024;
 const ARGON2_ITERATIONS: u32 = 3;
 const ARGON2_PARALLELISM: u32 = 1;
+const MAX_KEY_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Versioned encrypted key file:
 ///
@@ -72,8 +73,7 @@ impl KeyFile {
         let mut out = aad;
         out.extend_from_slice(&(ciphertext.len() as u32).to_le_bytes());
         out.extend_from_slice(&ciphertext);
-        fs::write(path, out)?;
-        restrict_permissions(path)?;
+        write_key_file(path, &out)?;
         Ok(())
     }
 
@@ -83,7 +83,7 @@ impl KeyFile {
                 "passphrase must not be empty".to_string(),
             ));
         }
-        let bytes = fs::read(path)?;
+        let bytes = read_key_file(path)?;
         let parsed = parse_header(&bytes)?;
         let mut derived = Zeroizing::new([0u8; KEY_LEN]);
         derive_key(passphrase, parsed.salt, &mut derived)?;
@@ -109,7 +109,7 @@ impl KeyFile {
     /// Reads the non-secret public header. Useful for `key-id` without asking
     /// for the passphrase.
     pub fn read_public(path: &Path) -> Result<(Profile, Vec<u8>)> {
-        let bytes = fs::read(path)?;
+        let bytes = read_key_file(path)?;
         let parsed = parse_header(&bytes)?;
         Ok((parsed.profile, parsed.public_key.to_vec()))
     }
@@ -155,6 +155,44 @@ impl KeyFile {
         }
         Ok(keypair)
     }
+}
+
+fn read_key_file(path: &Path) -> Result<Vec<u8>> {
+    let metadata = fs::metadata(path)?;
+    if metadata.len() > MAX_KEY_FILE_BYTES {
+        return Err(SignerError::KeyFile(format!(
+            "key file is larger than the {MAX_KEY_FILE_BYTES} byte limit"
+        )));
+    }
+    Ok(fs::read(path)?)
+}
+
+fn write_key_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        // Restrict an existing file before truncating it, and create a new
+        // file with 0600 from the first byte instead of chmod-ing afterwards.
+        if path.exists() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, bytes)?;
+    }
+    restrict_permissions(path)?;
+    Ok(())
 }
 
 /// Compares paths by their canonical parent plus file name, so `key.bin` and
@@ -313,5 +351,32 @@ fn profile_from_byte(byte: u8) -> Result<Profile> {
         other => Err(SignerError::KeyFile(format!(
             "unknown key profile byte {other}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_file_rejects_oversized_input_without_reading_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.bin");
+        std::fs::write(&path, vec![0u8; MAX_KEY_FILE_BYTES as usize + 1]).unwrap();
+        assert!(KeyFile::load(&path, "passphrase").is_err());
+        assert!(KeyFile::read_public(&path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_file_is_created_with_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.bin");
+        let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+        KeyFile::save(&path, &keypair, "passphrase").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }
