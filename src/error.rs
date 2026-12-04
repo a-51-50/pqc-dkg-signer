@@ -16,6 +16,9 @@ pub enum SignerError {
     #[error("invalid DKG proof: {0}")]
     InvalidDkgProof(String),
 
+    #[error("on-chain verification error: {0}")]
+    Onchain(String),
+
     #[error("unsupported profile: {0}")]
     UnsupportedProfile(String),
 

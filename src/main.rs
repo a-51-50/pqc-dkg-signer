@@ -3,10 +3,10 @@ use pqc_dkg_signer::types::{encode_b64, hex32_bytes, normalize_address};
 use pqc_dkg_signer::{
     fetch_author_signature, fetch_ka_quads, fetch_key_binding, fetch_key_revocation,
     ka_number_from_reserved, key_id_for, now_rfc3339, parse_rfc3339, publish_plan, sign_seal,
-    supported_profiles, verify_attestation, CompanionPlan, DkgAuthorAttestation, DkgQuadTerms,
-    DkgSeal, EvidenceBundle, KeyFile, PqcKeyBinding, PqcKeyPair, PqcKeyRevocation,
-    PqcSealAttestation, Profile, PublishConfig, RemoteConfig, SignOptions, TrustSnapshot,
-    TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
+    supported_profiles, verify_attestation, verify_onchain, CompanionPlan, DkgAuthorAttestation,
+    DkgQuadTerms, DkgSeal, EvidenceBundle, KeyFile, OnchainConfig, PqcKeyBinding, PqcKeyPair,
+    PqcKeyRevocation, PqcSealAttestation, Profile, PublishConfig, RemoteConfig, SignOptions,
+    TrustSnapshot, TrustStore, TrustedKey, VerificationPolicy, DEFAULT_PROXY_URL,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -332,6 +332,23 @@ enum Command {
         author_vs: Option<String>,
         #[arg(long)]
         private_root: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cross-check a seal against DKGKnowledgeAssets on an EVM JSON-RPC node.
+    DkgVerifyOnchain {
+        #[arg(long)]
+        seal: PathBuf,
+        #[arg(long)]
+        rpc_url: String,
+        /// DKGKnowledgeAssets ERC-721 / Merkle-root contract address.
+        #[arg(long)]
+        storage_contract: String,
+        /// Expected NFT owner. Defaults to the seal author.
+        #[arg(long)]
+        expected_owner: Option<String>,
+        #[arg(long, default_value_t = 30)]
+        timeout_secs: u64,
         #[arg(long)]
         json: bool,
     },
@@ -1310,6 +1327,63 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!("result: {}", if valid { "PASS" } else { "FAIL" });
             }
             if valid {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::from(2))
+            }
+        }
+        Command::DkgVerifyOnchain {
+            seal,
+            rpc_url,
+            storage_contract,
+            expected_owner,
+            timeout_secs,
+            json,
+        } => {
+            let seal = read_json::<DkgSeal>(&seal)?.normalize()?;
+            let rpc_url =
+                Url::parse(&rpc_url).map_err(|error| format!("invalid RPC URL: {error}"))?;
+            if rpc_url.scheme() != "http" && rpc_url.scheme() != "https" {
+                return Err("RPC URL must use http or https".into());
+            }
+            if !(1..=600).contains(&timeout_secs) {
+                return Err("timeout_secs must be between 1 and 600".into());
+            }
+            let expected_owner = expected_owner.unwrap_or_else(|| seal.author_address.clone());
+            let config = OnchainConfig {
+                rpc_url,
+                storage_contract,
+                timeout: Duration::from_secs(timeout_secs),
+            };
+            let report = new_runtime()?.block_on(verify_onchain(
+                &config,
+                seal.chain_id,
+                &seal.reserved_ka_id,
+                &seal.merkle_root,
+                &expected_owner,
+            ))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("valid: {}", report.is_valid);
+                println!("chainIdValid: {}", report.chain_id_ok);
+                println!("rootValid: {}", report.root_ok);
+                println!("ownerValid: {}", report.owner_ok);
+                println!("expectedRoot: {}", report.expected_root);
+                if let Some(root) = &report.latest_root {
+                    println!("latestRoot: {root}");
+                }
+                println!("rootsCount: {}", report.roots_count);
+                println!("expectedOwner: {}", report.expected_owner);
+                if let Some(owner) = &report.owner {
+                    println!("owner: {owner}");
+                }
+                for error in &report.errors {
+                    println!("error: {error}");
+                }
+                println!("result: {}", if report.is_valid { "PASS" } else { "FAIL" });
+            }
+            if report.is_valid {
                 Ok(ExitCode::SUCCESS)
             } else {
                 Ok(ExitCode::from(2))
