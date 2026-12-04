@@ -41,7 +41,9 @@ pub use dkg_verify::{
     AUTHOR_ATTESTATION_DOMAIN_VERSION, AUTHOR_SCHEME_VERSION_V1,
 };
 pub use error::{Result, SignerError};
-pub use http_client::{build_proxy_http_client, PROXY_CA_ENV, PROXY_IDENTITY_ENV};
+pub use http_client::{
+    build_proxy_http_client, install_default_provider, PROXY_CA_ENV, PROXY_IDENTITY_ENV,
+};
 pub use keyfile::KeyFile;
 pub use keys::PqcKeyPair;
 pub use onchain::{
