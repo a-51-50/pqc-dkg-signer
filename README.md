@@ -115,9 +115,22 @@ cargo run -- bundle-publish --bundle .\bundle.json --trust .\trust.json `
   --context-graph "cg:evidence" --proxy http://127.0.0.1:8900
 ```
 
-This is the live integration path; it has been tested against a mock DKG V10
-HTTP server, not a production node. A failed status or malformed response stops
-the sequence and reports the failing route.
+This is the live integration path. It has been exercised against a local DKG
+V10 node on testnet/mock chain through the proxy: create, write, finalize and
+share succeeded, and the six companion quads were visible in SWM. The final
+`vm/publish` step was blocked by that node's mock-chain publisher signer, so the
+live run used `--stage-only` to stop after share. A real funded EVM testnet node
+is required for the final VM mint.
+
+Use `--stage-only` whenever SWM staging is the intended boundary:
+
+```powershell
+cargo run -- bundle-publish --bundle .\bundle.json --trust .\trust.json `
+  --context-graph "cg:evidence" --stage-only
+```
+
+A failed status or malformed response stops the sequence and reports the
+failing route.
 
 ## What is signed
 
