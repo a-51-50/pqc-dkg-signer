@@ -10,8 +10,9 @@ already commits a Knowledge Asset through:
 
 `pqc-dkg-signer` adds a detached ML-DSA-65 (FIPS 204) co-signature over that DKG
 digest and its context. The existing secp256k1 EIP-712 attestation remains the
-classical identity; the PQC key is bound to the DKG author through a trust store
-(or, later, a DKG key-binding record).
+classical identity; the PQC key is bound to the DKG author by a wallet-signed
+`DkgPqcKeyBinding` Knowledge Asset. The local trust store is a cache of those
+bindings, not the root of trust.
 
 ## Why detached?
 
@@ -36,10 +37,17 @@ downgrade or timestamp edit therefore breaks verification.
 $env:DKG_PQC_PASSPHRASE = "use-a-real-secret-from-a-secret-store"
 cargo run -- keygen --out .\dev-key.bin
 
-# 2. Register the public key for the DKG author
-cargo run -- trust-add --trust .\trust.json --key .\dev-key.bin `
-  --author 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa `
-  --label "Umanitek evidence signer"
+# 2. Build a wallet-signed key binding for the DKG author
+cargo run -- key-binding-create --key .\dev-key.bin `
+  --author 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --chain-id 8453 `
+  --valid-from 2026-01-01T00:00:00Z --valid-until 2030-01-01T00:00:00Z `
+  --out .\binding.json --typed-data .\binding-typed-data.json
+# Sign binding-typed-data.json with the author wallet (eth_signTypedData_v4),
+# then attach and verify the 65-byte signature:
+cargo run -- key-binding-sign --binding .\binding.json `
+  --signature 0x<65-byte-wallet-signature> --out .\binding-signed.json
+cargo run -- key-binding-trust --binding .\binding-signed.json `
+  --trust .\trust.json --label "Umanitek evidence signer"
 
 # 3. Sign a DKG finalize response
 cargo run -- sign --seal .\examples\seal.json --key .\dev-key.bin --out .\proof.json
@@ -47,9 +55,10 @@ cargo run -- sign --seal .\examples\seal.json --key .\dev-key.bin --out .\proof.
 # 4. Verify against the expected DKG seal and the trust store
 cargo run -- verify --proof .\proof.json --seal .\examples\seal.json --trust .\trust.json
 
-# 5. Package a companion evidence bundle
+# 5. Package a companion evidence bundle with the wallet binding embedded
 cargo run -- bundle-create --seal .\examples\seal.json --proof .\proof.json `
-  --trust .\trust.json --ual "did:dkg:test/1" --out .\bundle.json
+  --trust .\trust.json --key-binding .\binding-signed.json `
+  --ual "did:dkg:test/1" --out .\bundle.json
 
 # 6. Verify the bundle
 cargo run -- bundle-verify --bundle .\bundle.json --trust .\trust.json
@@ -70,6 +79,90 @@ cargo run -- trust-list   --trust .\trust.json
 cargo run -- trust-revoke --trust .\trust.json --author 0x... --key-id sha256:...
 ```
 
+`trust-add` remains available for purely local experiments, but it does not
+prove that the DKG author approved the PQC key. Use the wallet-signed binding
+below for anything that may become evidence.
+
+## Wallet-signed key binding
+
+A `DkgPqcKeyBinding` is the authoritative link between a DKG author address and
+an ML-DSA/SLH-DSA public key. The author's Ethereum wallet signs an EIP-712
+payload with:
+
+```text
+domain:  name="DKG PQC Key Registry", version="1",
+         chainId=<chain>, verifyingContract=0x0000000000000000000000000000000000000000
+type:    PqcKeyBinding(address author,string keyId,string profile,
+                       bytes publicKey,string validFrom,string validUntil,
+                       string revocationUri,string created)
+```
+
+The domain is intentionally different from DKG's Knowledge Asset attestation
+domain, so a key-binding signature cannot be replayed as a DKG author
+attestation. `key-binding-create` prints the exact EIP-712 typed data that
+MetaMask/`eth_signTypedData_v4` expects; `key-binding-sign` accepts only a
+65-byte `r || s || v` signature that recovers to the claimed author and rejects
+non-canonical high-S signatures.
+
+```powershell
+# Build the unsigned template + wallet typed data
+cargo run -- key-binding-create --key .\dev-key.bin --author 0x... --chain-id 8453 `
+  --valid-from 2026-01-01T00:00:00Z --valid-until 2030-01-01T00:00:00Z `
+  --out .\binding.json --typed-data .\binding-typed-data.json
+
+# Attach the wallet signature and verify it
+cargo run -- key-binding-sign --binding .\binding.json `
+  --signature 0x<65-byte-signature> --out .\binding-signed.json
+
+# Verify, import into the local trust cache, and inspect the DKG quads
+cargo run -- key-binding-verify --binding .\binding-signed.json
+cargo run -- key-binding-trust --binding .\binding-signed.json --trust .\trust.json
+cargo run -- key-binding-quads --binding .\binding-signed.json
+
+# Publish the binding as its own companion KA (same proxy lifecycle as bundles)
+cargo run -- key-binding-publish --binding .\binding-signed.json `
+  --context-graph "cg:evidence" --stage-only
+```
+
+Reverting a key uses a second wallet-signed artifact, effective from
+`revokedAt`:
+
+```powershell
+cargo run -- key-binding-revoke-create --author 0x... --key-id sha256:... `
+  --chain-id 8453 --reason "rotation" --out .\revocation.json `
+  --typed-data .\revocation-typed-data.json
+cargo run -- key-binding-revoke-sign --revocation .\revocation.json `
+  --signature 0x<65-byte-signature> --out .\revocation-signed.json
+cargo run -- key-binding-revoke-verify --revocation .\revocation-signed.json
+cargo run -- key-binding-revoke-trust --revocation .\revocation-signed.json --trust .\trust.json
+cargo run -- key-binding-revoke-publish --revocation .\revocation-signed.json `
+  --context-graph "cg:evidence" --stage-only
+```
+
+The same artifact can be fetched back from DKG shared memory instead of a local
+file. The fetch verifies the wallet signature and key ID before returning it:
+
+```powershell
+cargo run -- key-binding-fetch --key-id sha256:... `
+  --context-graph "cg:evidence" --proxy http://127.0.0.1:8900 `
+  --out .\binding-from-dkg.json
+cargo run -- key-binding-revoke-fetch --key-id sha256:... `
+  --context-graph "cg:evidence" --proxy http://127.0.0.1:8900
+```
+
+`bundle-verify-online` verifies the bundle offline-equivalent checks plus the
+DKG-stored binding, and fails if the embedded binding differs or if a signed
+revocation took effect before the proof was created:
+
+```powershell
+cargo run -- bundle-verify-online --bundle .\bundle.json `
+  --context-graph "cg:evidence" --proxy http://127.0.0.1:8900
+```
+
+This looks up the binding in the context graph's shared-memory layer. It does
+not yet recompute the DKG Merkle root or verify the on-chain EIP-712 attestation;
+that independent DKG verifier is a separate step.
+
 ## Companion evidence bundle
 
 `EvidenceBundle` is the presentation artifact for the companion proof Knowledge
@@ -78,14 +171,17 @@ Asset. It contains:
 - the expected DKG seal (`merkleRoot`, `eip712Digest`, author, chain, contract,
   context graph, `reservedKaId`, `schemeVersion`);
 - the detached `PqcSealAttestation`;
+- an optional embedded `PqcKeyBinding` with the author wallet signature;
 - a data reference (optional UAL, KA name, root, author);
-- an optional trust snapshot with public-key and trust-store hashes;
+- an optional trust snapshot with public-key, key-binding, revocation and
+  trust-store hashes;
 - optional notes.
 
 The bundle is not a second signature over itself. Its authority comes from the
-DKG seal plus the detached PQC proof; `bundle verify` also checks that its data
-reference and trust snapshot match the signed material. A tampered bundle,
-proof, root or trust snapshot fails verification.
+DKG seal plus the detached PQC proof and the wallet-signed key binding;
+`bundle verify` checks that the data reference, embedded binding and trust
+snapshot all match the signed material. A tampered bundle, proof, root, binding
+or trust snapshot fails verification.
 
 ## Publishing the companion KA
 
@@ -185,15 +281,22 @@ The attestation is only as meaningful as the key binding. `TrustStore` records:
       "validFrom": "2026-01-01T00:00:00Z",
       "validUntil": "2030-01-01T00:00:00Z",
       "revoked": false,
-      "label": "Umanitek evidence signer"
+      "label": "Umanitek evidence signer",
+      "bindingSha256": "sha256:<hash of the signed binding JSON>",
+      "bindingEip712Digest": "0x<digest signed by the author wallet>",
+      "revokedAt": "2028-01-01T00:00:00Z",
+      "revocationSha256": "sha256:<hash of the signed revocation JSON>"
     }
   ]
 }
 ```
 
-Without a trust store, a valid signature proves possession of a key, not DKG
-authorship. A later integration should publish this binding as a DKG Knowledge
-Asset or a transparency-log entry signed by the DKG author wallet.
+Without a binding, a valid PQC signature proves possession of a key, not DKG
+authorship. Entries imported from `key-binding-trust` carry the hash and EIP-712
+digest of the wallet-signed artifact; `bundle-create` refuses to attach a
+different binding. A signed revocation is effective from `revokedAt`; proofs
+created before that instant remain historically valid under `covers_at`, while
+current-state checks (`is_active`, `bundle-verify`) treat the key as revoked.
 
 ## DKG integration sequence
 
@@ -244,5 +347,7 @@ The test suite covers happy path, tampered Merkle root/digest/metadata, profile
 tamper, key substitution, wrong author, expiry, revoked key, missing trust store,
 encrypted key round-trip, wrong passphrase, key-file tamper, canonical-byte
 stability, trust-store upsert/revoke, evidence-bundle round-trip/tamper,
-companion DKG quad generation, mock DKG lifecycle publishing, async publisher
-job polling and oversized/invalid inputs.
+wallet-signed EIP-712 bindings (including a digest vector generated with
+ethers v6), binding tamper/author mismatch, signed revocation, DKG binding and
+revocation lookup, companion DKG quad generation, mock DKG lifecycle publishing,
+async publisher job polling and oversized/invalid inputs.
