@@ -440,6 +440,7 @@ async fn companion_publish_calls_dkg_lifecycle_through_proxy() {
         base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
         proxy_token: Some(Zeroizing::new("client-token".to_string())),
         timeout: Duration::from_secs(5),
+        stage_only: false,
     };
     let report = publish_bundle(&plan, &config).await.unwrap();
     assert_eq!(report.ka_name, "pqc-evidence-test");
@@ -453,6 +454,10 @@ async fn companion_publish_calls_dkg_lifecycle_through_proxy() {
     assert_eq!(calls[3].route, "share:pqc-evidence-test");
     assert_eq!(calls[4].route, "publish:pqc-evidence-test");
     assert_eq!(calls[0].body["finalize"], false);
+    assert_eq!(
+        calls[2].body["authorAgentAddress"],
+        "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
     assert_eq!(
         calls[1].body["quads"].as_array().unwrap().len(),
         plan.quads.len()
