@@ -124,6 +124,12 @@ cargo run -- key-binding-publish --binding .\binding-signed.json `
   --context-graph "cg:evidence" --stage-only
 ```
 
+DKG finalize only accepts an author that is a local agent on the publishing
+node. If the wallet that signed the binding is not a local agent, pass
+`--ka-author <local-agent-address>`; the KA author is transport, while the
+wallet signature in the artifact remains the authoritative binding. The same
+option exists on `key-binding-revoke-publish`.
+
 Reverting a key uses a second wallet-signed artifact, effective from
 `revokedAt`:
 
@@ -162,6 +168,12 @@ cargo run -- bundle-verify-online --bundle .\bundle.json `
 This looks up the binding in the context graph's shared-memory layer. It does
 not yet recompute the DKG Merkle root or verify the on-chain EIP-712 attestation;
 that independent DKG verifier is a separate step.
+
+The live SWM path was exercised against a local DKG V10 node: an 8-quad binding
+KA and a 6-quad revocation KA were published, fetched back by key ID, verified,
+and `bundle-verify-online` passed with the fetched binding. A revocation dated
+after the proof returned `revokedBeforeProof: false` and PASS, preserving
+historical validity.
 
 ## Companion evidence bundle
 
