@@ -472,8 +472,9 @@ encrypted key round-trip, wrong passphrase, key-file tamper, canonical-byte
 stability, trust-store upsert/revoke, evidence-bundle round-trip/tamper,
 wallet-signed EIP-712 bindings (including a digest vector generated with
 ethers v6), binding tamper/author mismatch, signed revocation, DKG binding and
-revocation lookup, V10 Merkle root vectors, AuthorAttestation digest and compact
-signature recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
+revocation lookup, V10 Merkle root vectors plus order/duplicate invariance,
+uint256 boundary encoding, AuthorAttestation digest and compact signature
+recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
 `KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
 DKG quad generation, mock DKG lifecycle publishing, async publisher job polling
 and oversized/invalid inputs.
