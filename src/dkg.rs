@@ -157,11 +157,8 @@ pub async fn publish_bundle(plan: &CompanionPlan, config: &PublishConfig) -> Res
         ));
     }
     let urls = plan.urls(config.base_url.as_str());
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout)
-        .build()
-        .map_err(|error| SignerError::Dkg(format!("HTTP client: {error}")))?;
-    let token = config.proxy_token.as_deref().map(|value| value.as_str());
+    let client = build_client(config)?;
+    let token = proxy_token(config);
 
     let create = post_json(
         &client,
@@ -211,16 +208,7 @@ pub async fn publish_bundle(plan: &CompanionPlan, config: &PublishConfig) -> Res
     let (publish, job_id) = if config.stage_only {
         (Value::Null, None)
     } else if config.publish_async {
-        let started = post_json(
-            &client,
-            &urls.publish_async,
-            token,
-            &json!({ "contextGraphId": plan.context_graph_id }),
-        )
-        .await?;
-        let job_id = extract_job_id(&started)
-            .ok_or_else(|| SignerError::Dkg("publish-async returned no job id".to_string()))?;
-        let job = wait_for_job(&client, config, token, &job_id).await?;
+        let (job, job_id) = publish_async_with_client(&client, plan, config, token).await?;
         (job, Some(job_id))
     } else {
         (
@@ -248,6 +236,48 @@ pub async fn publish_bundle(plan: &CompanionPlan, config: &PublishConfig) -> Res
         share,
         publish,
     })
+}
+
+/// Starts `vm/publish-async` for an already-staged companion KA and polls the
+/// DKG publisher job until it finishes. Returns the final job body and its id.
+pub async fn publish_async(
+    plan: &CompanionPlan,
+    config: &PublishConfig,
+) -> Result<(Value, String)> {
+    let client = build_client(config)?;
+    let token = proxy_token(config);
+    publish_async_with_client(&client, plan, config, token).await
+}
+
+async fn publish_async_with_client(
+    client: &reqwest::Client,
+    plan: &CompanionPlan,
+    config: &PublishConfig,
+    token: Option<&str>,
+) -> Result<(Value, String)> {
+    let urls = plan.urls(config.base_url.as_str());
+    let started = post_json(
+        client,
+        &urls.publish_async,
+        token,
+        &json!({ "contextGraphId": plan.context_graph_id }),
+    )
+    .await?;
+    let job_id = extract_job_id(&started)
+        .ok_or_else(|| SignerError::Dkg("publish-async returned no job id".to_string()))?;
+    let job = wait_for_job(client, config, token, &job_id).await?;
+    Ok((job, job_id))
+}
+
+fn build_client(config: &PublishConfig) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(config.timeout)
+        .build()
+        .map_err(|error| SignerError::Dkg(format!("HTTP client: {error}")))
+}
+
+fn proxy_token(config: &PublishConfig) -> Option<&str> {
+    config.proxy_token.as_deref().map(|value| value.as_str())
 }
 
 fn extract_job_id(value: &Value) -> Option<String> {

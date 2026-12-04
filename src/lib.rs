@@ -21,8 +21,8 @@ pub use bundle::{
     BUNDLE_TYPE, BUNDLE_VERSION,
 };
 pub use dkg::{
-    publish_bundle, CompanionPlan, CompanionUrls, DkgQuad, PublishConfig, PublishReport,
-    DEFAULT_PROXY_URL,
+    publish_async, publish_bundle, CompanionPlan, CompanionUrls, DkgQuad, PublishConfig,
+    PublishReport, DEFAULT_PROXY_URL,
 };
 pub use error::{Result, SignerError};
 pub use keyfile::KeyFile;
