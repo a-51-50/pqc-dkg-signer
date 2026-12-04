@@ -306,6 +306,21 @@ DKG seal plus the detached PQC proof and the wallet-signed key binding;
 snapshot all match the signed material. A tampered bundle, proof, root, binding
 or trust snapshot fails verification.
 
+## Printable evidence report
+
+`bundle-report` renders a self-contained HTML page with the verdict, all hashes,
+the embedded wallet binding, verification checks and the raw bundle JSON. It has
+no JavaScript and all dynamic values are HTML-escaped.
+
+```powershell
+cargo run -- bundle-report --bundle .\bundle.json --trust .\trust.json `
+  --out .\evidence-report.html
+```
+
+The page prints cleanly to PDF from a browser; the raw JSON block is hidden in
+print media. Invalid bundles still produce a report with a `FAIL` verdict and
+the error list, and the command exits `2`.
+
 ## Publishing the companion KA
 
 `bundle-publish` creates a companion DKG V10 Knowledge Asset through the local
@@ -476,5 +491,6 @@ revocation lookup, V10 Merkle root vectors plus order/duplicate invariance,
 uint256 boundary encoding, AuthorAttestation digest and compact signature
 recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
 `KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
-DKG quad generation, mock DKG lifecycle publishing, async publisher job polling
-and oversized/invalid inputs.
+DKG quad generation, printable evidence report rendering and HTML escaping,
+mock DKG lifecycle publishing, async publisher job polling and oversized/invalid
+inputs.
