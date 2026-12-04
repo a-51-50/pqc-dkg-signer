@@ -43,6 +43,8 @@ zeroize = { version = "1.8", features = ["derive"] }
 [dev-dependencies]
 axum = "0.8"
 ml-dsa = "0.1"
+pqcrypto-mldsa = "0.1"
+pqcrypto-traits = "0.3"
 tempfile = "3"
 
 [features]
