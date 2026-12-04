@@ -505,6 +505,21 @@ in a user-protected directory. The key file is not a hardware-backed key;
 production deployments should use an HSM, DPAPI/CNG or another OS key store
 where available.
 
+Rotate the passphrase without changing the key or its key ID:
+
+```powershell
+$env:DKG_PQC_PASSPHRASE = "<current>"
+$env:DKG_PQC_NEW_PASSPHRASE = "<new>"
+cargo run -- key-rekey --key .\keys\author-2026.bin `
+  --out .\keys\author-2026-rekeyed.bin
+```
+
+`key-rekey` refuses the same source and destination, an empty or unchanged
+passphrase, a wrong old passphrase, or an existing destination without
+`--force`. It reloads the new file with the new passphrase and checks that the
+key ID is preserved. The old file is left untouched; remove it only after
+verifying the new one.
+
 ## Trust model
 
 The attestation is only as meaningful as the key binding. `TrustStore` records:
@@ -608,7 +623,8 @@ intentionally slow.
 
 The test suite covers happy path, tampered Merkle root/digest/metadata, profile
 tamper, key substitution, wrong author, expiry, revoked key, missing trust store,
-encrypted key round-trip, wrong passphrase, key-file tamper, canonical-byte
+encrypted key round-trip, wrong passphrase, key-file tamper, passphrase rekey
+with key-ID preservation, canonical-byte
 stability, trust-store upsert/revoke, evidence-bundle round-trip/tamper,
 wallet-signed EIP-712 bindings (including a digest vector generated with
 ethers v6), binding tamper/author mismatch, signed revocation, DKG binding and

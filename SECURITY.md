@@ -32,7 +32,8 @@ Include:
 - DKG verification recomputes the V10 structured Merkle root and recovers the
   author from the `_meta` seal instead of trusting the supplied seal.
 - Key files use Argon2id + AES-256-GCM; the key-file passphrase is read from the
-  environment and is never printed.
+  environment and is never printed. `key-rekey` rotates the passphrase without
+  changing the key ID and verifies the new file before returning.
 
 ## Known limitations
 
