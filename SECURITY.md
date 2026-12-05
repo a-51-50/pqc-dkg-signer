@@ -42,6 +42,13 @@ Include:
   protection; `sign` and `bundle-pack` detect the format and need no passphrase.
   DPAPI is OS-user-scoped at-rest protection, not an HSM. The DPAPI FFI is the
   only `unsafe` module; the rest of the crate denies unsafe code.
+- Wallet and compact author signatures must be canonical low-S. The parser
+  rejects high-S wallet signatures and the compact verifier rejects high-S
+  author signatures (fail-closed regression tests cover both).
+- Dependencies are checked with `cargo audit`: `k256` 0.14 uses
+  `crypto-bigint` 0.7.11 (RUSTSEC-2026-0387 fixed). The only advisory ignore is
+  the test-only `pqcrypto-mldsa` AVX2 issue; its AVX2/NEON features are disabled
+  in `Cargo.toml` and documented in `.cargo/audit.toml`.
 
 ## Known limitations
 
@@ -53,9 +60,13 @@ Include:
 - `dkg-verify-online` needs a healthy DKG context-graph read authority. A mock
   chain node can return `CONTEXT_GRAPH_READ_AUTHORITY_UNAVAILABLE` after a
   restart.
-- `dkg-verify-onchain` is covered by a mock JSON-RPC test, not yet by a funded
-  testnet deployment. A full `KnowledgeAssetCreated` event replay is not
-  implemented.
+- A synced DKG replica stores the anchored VM quads but not the publisher
+  `_meta` seal or KA lifecycle metadata. Pass `--author-r/--author-vs` from an
+  authoritative source; the verifier derives the VM graph from the seal and
+  recomputes the root/digest, failing closed on mismatch.
+- `dkg-verify-onchain` is mock-tested and live-tested on Base Sepolia. The
+  `KnowledgeAssetCreated` replay scans `eth_getLogs` in 200-block chunks and
+  stops after 1,000 chunks; pass a recent `--event-from-block`.
 - The verifier expects DKG-canonical N-Triples terms and does not reimplement
   the full XSD value-space canonicalizer for arbitrary input.
 - `--allow-unbound` is integrity-only and must not be used for evidence.
