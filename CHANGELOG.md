@@ -2,6 +2,27 @@
 
 All notable changes to `pqc-dkg-signer` are recorded here.
 
+## [0.1.1] - 2026-12-05
+
+### Fixed
+
+- `getMerkleRoots` decoding now matches the V10 `(publisher, merkleRoot,
+  timestamp)[]` tuple array instead of a raw `bytes32[]`.
+- `KnowledgeAssetCreated` replays read the root from the second ABI head slot.
+- `eth_getLogs` is chunked into 200-block ranges for public Base RPCs.
+- `_meta` subject lookup preserves the checksummed author casing.
+- Live DKG verification uses the packed `reservedKaId` from the seal.
+- VM assertion-graph reads no longer use the SWM-only scoped suffix.
+- On-chain and online verification now use a proper webpki HTTPS client.
+
+### Added
+
+- `--dkg-token` / `DKG_BEARER_TOKEN` for direct local DKG API access without a
+  proxy.
+- Live Base Sepolia end-to-end verification: two VM mints, independent root and
+  EIP-712 author recovery, live on-chain root/owner/event checks, PQC bundle,
+  signed pack and FreeTSA RFC 3161 CMS/TSA validation.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added
