@@ -22,9 +22,13 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Add NASM to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files\NASM'
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --all-targets
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --all-targets
 
   slh-dsa:
     name: SLH-DSA feature
@@ -35,4 +39,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: slh-dsa
-      - run: cargo test --features slh-dsa-128s
+      - run: cargo test --locked --features slh-dsa-128s
