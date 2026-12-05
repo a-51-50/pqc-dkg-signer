@@ -495,6 +495,7 @@ mod tests {
     use super::*;
     use axum::routing::post;
     use axum::{Json, Router};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::net::TcpListener;
 
@@ -668,6 +669,174 @@ mod tests {
         .unwrap();
         assert!(!tampered.is_valid());
         assert!(!tampered.root_ok);
+        server.abort();
+    }
+
+    fn roots_data(roots: &[[u8; 32]]) -> String {
+        // getMerkleRoots returns (address publisher, bytes32 merkleRoot,
+        // uint256 timestamp)[] — a dynamic array of 96-byte structs.
+        let mut out = Vec::new();
+        out.extend_from_slice(&word(32));
+        out.extend_from_slice(&word(roots.len() as u64));
+        for (index, root) in roots.iter().enumerate() {
+            let mut publisher = [0u8; 32];
+            publisher[12..].copy_from_slice(&hex::decode(&OWNER[2..]).unwrap());
+            out.extend_from_slice(&publisher);
+            out.extend_from_slice(root);
+            out.extend_from_slice(&word(index as u64 + 1));
+        }
+        format!("0x{}", hex::encode(out))
+    }
+
+    #[tokio::test]
+    async fn uses_latest_of_multiple_merkle_roots() {
+        let older =
+            "0x1111111111111111111111111111111111111111111111111111111111111111".to_string();
+        let middle =
+            "0x2222222222222222222222222222222222222222222222222222222222222222".to_string();
+        let latest = ROOT.to_string();
+        let mut roots = Vec::new();
+        for root in [&older, &middle, &latest] {
+            let mut bytes = [0u8; 32];
+            bytes.copy_from_slice(&hex::decode(&root[2..]).unwrap());
+            roots.push(bytes);
+        }
+        let payload = roots_data(&roots);
+        let roots_selector = selector(GET_MERKLE_ROOTS);
+        let owner_selector = selector(OWNER_OF);
+        let app = Router::new().route(
+            "/",
+            post(move |Json(body): Json<Value>| {
+                let roots_selector = roots_selector.clone();
+                let owner_selector = owner_selector.clone();
+                let payload = payload.clone();
+                async move {
+                    let result = match body["method"].as_str().unwrap() {
+                        "eth_chainId" => json!("0x7a69"),
+                        "eth_call" => {
+                            let data = body["params"][0]["data"].as_str().unwrap();
+                            if data.starts_with(&roots_selector) {
+                                json!(payload)
+                            } else if data.starts_with(&owner_selector) {
+                                let mut out = vec![0u8; 12];
+                                out.extend_from_slice(&hex::decode(&OWNER[2..]).unwrap());
+                                json!(format!("0x{}", hex::encode(out)))
+                            } else {
+                                json!("0x")
+                            }
+                        }
+                        _ => json!(null),
+                    };
+                    Json(json!({"jsonrpc": "2.0", "id": 1, "result": result}))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let config = OnchainConfig {
+            rpc_url: Url::parse(&format!("http://{addr}/")).unwrap(),
+            storage_contract: STORAGE.to_string(),
+            timeout: Duration::from_secs(5),
+        };
+        let report = verify_onchain(&config, 31337, KA_ID, ROOT, OWNER)
+            .await
+            .unwrap();
+        assert!(report.is_valid, "{report:?}");
+        assert_eq!(report.roots_count, 3);
+        assert_eq!(report.latest_root.as_deref(), Some(ROOT));
+
+        // An older root in the stack must not satisfy the current seal.
+        let report = verify_onchain(&config, 31337, KA_ID, &older, OWNER)
+            .await
+            .unwrap();
+        assert!(!report.is_valid);
+        assert!(!report.root_ok);
+        assert_eq!(report.latest_root.as_deref(), Some(ROOT));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn scans_created_event_in_200_block_chunks() {
+        let topic0 = format!(
+            "0x{}",
+            hex::encode(Keccak256::digest(KNOWLEDGE_ASSET_CREATED.as_bytes()))
+        );
+        let ka_word = format!("0x{}", hex::encode(decimal_word(KA_ID).unwrap()));
+        let author_word = format!("0x{}", hex::encode(address_word(OWNER).unwrap()));
+        let mut data = Vec::new();
+        data.extend_from_slice(&word(224));
+        data.extend_from_slice(&hex::decode(&ROOT[2..]).unwrap());
+        for value in [1u64, 2, 3, 4, 1] {
+            data.extend_from_slice(&word(value));
+        }
+        data.extend_from_slice(&word(4));
+        let mut operation = [0u8; 32];
+        operation[..4].copy_from_slice(b"op-1");
+        data.extend_from_slice(&operation);
+        let event_data = format!("0x{}", hex::encode(data));
+
+        let calls = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        let handler_calls = Arc::clone(&calls);
+        let app = Router::new().route(
+            "/",
+            post(move |Json(body): Json<Value>| {
+                let calls = Arc::clone(&handler_calls);
+                let topic0 = topic0.clone();
+                let ka_word = ka_word.clone();
+                let author_word = author_word.clone();
+                let event_data = event_data.clone();
+                async move {
+                    let result = match body["method"].as_str().unwrap_or_default() {
+                        // 700 blocks; the event sits in the final chunk.
+                        "eth_blockNumber" => json!("0x2bc"),
+                        "eth_getLogs" => {
+                            let filter = &body["params"][0];
+                            let from =
+                                parse_hex_u64(filter["fromBlock"].as_str().unwrap(), "fromBlock")
+                                    .unwrap();
+                            let to = parse_hex_u64(filter["toBlock"].as_str().unwrap(), "toBlock")
+                                .unwrap();
+                            calls.lock().unwrap().push((from, to));
+                            if from <= 670 && 670 <= to {
+                                json!([{
+                                    "address": STORAGE,
+                                    "topics": [topic0, ka_word, author_word],
+                                    "data": event_data,
+                                    "blockNumber": "0x29e",
+                                    "transactionHash": "0xabc"
+                                }])
+                            } else {
+                                json!([])
+                            }
+                        }
+                        _ => json!(null),
+                    };
+                    Json(json!({"jsonrpc": "2.0", "id": 1, "result": result}))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let config = OnchainConfig {
+            rpc_url: Url::parse(&format!("http://{addr}/")).unwrap(),
+            storage_contract: STORAGE.to_string(),
+            timeout: Duration::from_secs(5),
+        };
+        let report = verify_created_event(&config, KA_ID, ROOT, OWNER, "0x0")
+            .await
+            .unwrap();
+        assert!(report.is_valid(), "{report:?}");
+        assert_eq!(report.block_number.as_deref(), Some("0x29e"));
+
+        let ranges = calls.lock().unwrap().clone();
+        assert_eq!(ranges, vec![(0, 199), (200, 399), (400, 599), (600, 700)]);
+        assert!(ranges.iter().all(|(from, to)| to - from < 200));
         server.abort();
     }
 }

@@ -281,13 +281,7 @@ pub async fn fetch_author_signature(
         format!("did:dkg:context-graph:{context_graph_id}/assertion/{author_address}/{ka_name}");
     let meta_graph = format!("did:dkg:context-graph:{context_graph_id}/_meta");
     let sparql = format!("SELECT ?p ?o WHERE {{ GRAPH <{meta_graph}> {{ <{assertion}> ?p ?o }} }}");
-    if std::env::var("DKG_DEBUG_META").is_ok() {
-        eprintln!("DKG meta query: {sparql}");
-    }
     let body = query_dkg(config, context_graph_id, &sparql, None).await?;
-    if std::env::var("DKG_DEBUG_META").is_ok() {
-        eprintln!("DKG meta response: {body}");
-    }
     let quads = parse_quads(&body)?;
     let find = |suffix: &str| {
         quads
@@ -567,6 +561,105 @@ mod tests {
         .unwrap();
         assert!(r.starts_with("0x5c1d"));
         assert!(vs.starts_with("0xf84f"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn meta_query_keeps_checksum_author_and_uses_direct_bearer() {
+        use axum::extract::State;
+        use axum::http::HeaderMap;
+        use axum::routing::post;
+        use axum::{Json, Router};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        #[derive(Default)]
+        struct Seen {
+            authorization: Option<String>,
+            proxy_token: Option<String>,
+            sparql: String,
+        }
+
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let app = Router::new()
+            .route(
+                "/api/query",
+                post(
+                    |State(seen): State<Arc<Mutex<Seen>>>,
+                     headers: HeaderMap,
+                     Json(body): Json<Value>| async move {
+                        {
+                            let mut seen = seen.lock().unwrap();
+                            seen.authorization = headers
+                                .get("authorization")
+                                .and_then(|value| value.to_str().ok())
+                                .map(str::to_string);
+                            seen.proxy_token = headers
+                                .get("x-pqc-proxy-token")
+                                .and_then(|value| value.to_str().ok())
+                                .map(str::to_string);
+                            seen.sparql = body["sparql"].as_str().unwrap_or_default().to_string();
+                        }
+                        Json(json!({
+                            "result": {"bindings": [
+                                {"p": "http://dkg.io/ontology/authorAttestationR", "o": "\"5c1d914884051b9539aee5dce56fa7b549c1c4e94f8db8def88dbba3e19bf568\"^^<http://www.w3.org/2001/XMLSchema#hexBinary>"},
+                                {"p": "http://dkg.io/ontology/authorAttestationVS", "o": "\"f84f0ad3deb85e92d065a544d24044c3503270cca8d874a40d045c420fc5f3ca\"^^<http://www.w3.org/2001/XMLSchema#hexBinary>"}
+                            ]}
+                        }))
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&seen));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let checksum_author = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+
+        let direct = RemoteConfig {
+            base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
+            proxy_token: None,
+            dkg_token: Some(Zeroizing::new("live-token".to_string())),
+            timeout: Duration::from_secs(5),
+        };
+        let (r, vs) = fetch_author_signature(&direct, "cg", checksum_author, "ka-1")
+            .await
+            .unwrap();
+        assert!(r.starts_with("0x5c1d"));
+        assert!(vs.starts_with("0xf84f"));
+
+        {
+            let seen = seen.lock().unwrap();
+            // Direct DKG access must send Authorization: Bearer and must not
+            // leak the proxy header.
+            assert_eq!(seen.authorization.as_deref(), Some("Bearer live-token"));
+            assert_eq!(seen.proxy_token, None);
+            // The _meta subject preserves the EIP-55 checksum casing; only the
+            // UAL/SWM graph names use the lowercase address.
+            assert!(
+                seen.sparql.contains(checksum_author),
+                "sparql lost checksum casing: {}",
+                seen.sparql
+            );
+            assert!(!seen.sparql.contains(&checksum_author.to_lowercase()));
+        }
+
+        let proxy = RemoteConfig {
+            base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
+            proxy_token: Some(Zeroizing::new("proxy-token".to_string())),
+            dkg_token: None,
+            timeout: Duration::from_secs(5),
+        };
+        fetch_author_signature(&proxy, "cg", checksum_author, "ka-1")
+            .await
+            .unwrap();
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.authorization, None);
+            assert_eq!(seen.proxy_token.as_deref(), Some("proxy-token"));
+        }
         server.abort();
     }
 

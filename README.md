@@ -683,8 +683,11 @@ wallet-signed EIP-712 bindings (including a digest vector generated with
 ethers v6), binding tamper/author mismatch, signed revocation, DKG binding and
 revocation lookup, V10 Merkle root vectors plus order/duplicate invariance,
 uint256 boundary encoding, AuthorAttestation digest and compact signature
-recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
-`KnowledgeAssetCreated` event replay against a mock JSON-RPC server, live Base
+recovery, SWM quad and `_meta` seal fetch with checksummed author casing,
+direct DKG bearer auth without proxy-token leakage, on-chain root/owner over a
+multi-root `(publisher, root, timestamp)[]` stack, `KnowledgeAssetCreated`
+event replay with 200-block `eth_getLogs` chunking against a mock JSON-RPC
+server, live Base
 Sepolia mint/root/owner/created-event verification for two KAs, live DKG root
 and EIP-712 author recovery, companion
 DKG quad generation, printable evidence report rendering and HTML escaping,
