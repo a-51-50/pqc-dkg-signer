@@ -1245,3 +1245,135 @@ fn evidence_pack_manifest_signature_detects_tampering() {
     )
     .is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bundle_verify_online_recomputes_the_dkg_seal() {
+    use pqc_dkg_signer::{
+        ka_number_from_reserved, structured_merkle_root_v10, DkgAuthorAttestation, DkgQuadTerms,
+    };
+
+    let quad = DkgQuadTerms {
+        subject: "<urn:test:s>".to_string(),
+        predicate: "<urn:test:p>".to_string(),
+        object: "\"one\"".to_string(),
+    };
+    let root = structured_merkle_root_v10(std::slice::from_ref(&quad), &[]).unwrap();
+    let mut seal = binding_seal();
+    seal.context_graph_id = "cg:evidence".to_string();
+    seal.ka_name = Some("pack-001".to_string());
+    seal.merkle_root = format!("0x{}", hex::encode(root));
+    seal.reserved_ka_id = "1".to_string();
+    seal.chain_id = 84532;
+    seal.kav10_address = format!("0x{}", "bb".repeat(20));
+    let attestation = DkgAuthorAttestation::new(
+        &seal.merkle_root,
+        &seal.author_address,
+        1,
+        &seal.reserved_ka_id,
+        seal.chain_id,
+        &seal.kav10_address,
+    )
+    .unwrap();
+    seal.eip712_digest = attestation.eip712_digest().unwrap();
+    let digest: [u8; 32] = hex::decode(seal.eip712_digest.trim_start_matches("0x"))
+        .unwrap()
+        .try_into()
+        .unwrap();
+
+    use k256::ecdsa::SigningKey;
+    let wallet = SigningKey::from_slice(&hex::decode(TEST_SECP256K1_KEY).unwrap()).unwrap();
+    let (signature, recovery_id) = wallet.sign_prehash_recoverable(&digest);
+    let author_r = format!("0x{}", hex::encode(signature.r().to_bytes()));
+    let mut vs = signature.s().to_bytes();
+    if recovery_id.to_byte() & 1 == 1 {
+        vs[0] |= 0x80;
+    }
+    let author_vs = format!("0x{}", hex::encode(vs));
+    assert_eq!(ka_number_from_reserved(&seal.reserved_ka_id).unwrap(), 1);
+
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let proof = sign_seal(&seal, &keypair, &options()).unwrap();
+    let binding = test_binding(&keypair, &seal);
+    let binding_literal = serde_json::to_string(&serde_json::to_string(&binding).unwrap()).unwrap();
+    let bundle = EvidenceBundle::new(seal.clone(), proof, None, None, None)
+        .unwrap()
+        .with_key_binding(binding)
+        .unwrap();
+
+    let graph = format!(
+        "did:dkg:context-graph:cg:evidence/_shared_memory/{}/1",
+        TEST_AUTHOR.to_lowercase()
+    );
+    let metadata_graph = graph.clone();
+    let app = Router::new()
+        .route(
+            "/api/knowledge-assets/{identifier}",
+            get(move || {
+                let graph = metadata_graph.clone();
+                async move { Json(json!({"state": "promoted", "assertionGraph": graph})) }
+            }),
+        )
+        .route(
+            "/api/query",
+            post(move |Json(body): Json<Value>| {
+                let sparql = body["sparql"].as_str().unwrap_or_default().to_string();
+                let binding_literal = binding_literal.clone();
+                async move {
+                    if sparql.contains("keyrevocation") {
+                        Json(json!({"result": {"bindings": []}}))
+                    } else if sparql.contains("keybinding") {
+                        Json(json!({"result": {"bindings": [
+                            {"p": "http://dkg.io/ontology/pqcKeyBinding", "o": binding_literal}
+                        ]}}))
+                    } else {
+                        Json(json!({"result": {"bindings": [{
+                            "s": {"type": "uri", "value": "urn:test:s"},
+                            "p": {"type": "uri", "value": "urn:test:p"},
+                            "o": {"type": "literal", "value": "one"}
+                        }]}}))
+                    }
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let bundle_path = dir.path().join("bundle.json");
+    std::fs::write(
+        &bundle_path,
+        serde_json::to_vec_pretty(&bundle).expect("bundle JSON"),
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pqc-dkg-signer"))
+        .arg("bundle-verify-online")
+        .arg("--bundle")
+        .arg(&bundle_path)
+        .arg("--context-graph")
+        .arg("cg:evidence")
+        .arg("--proxy")
+        .arg(format!("http://{addr}"))
+        .arg("--author-r")
+        .arg(&author_r)
+        .arg("--author-vs")
+        .arg(&author_vs)
+        .arg("--verify-seal")
+        .arg("--json")
+        .output()
+        .expect("run signer");
+    assert!(
+        output.status.success(),
+        "status={:?} stderr={} stdout={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).expect("verifier JSON");
+    assert_eq!(value["valid"], true, "{value}");
+    assert_eq!(value["dkgSeal"]["valid"], true, "{value}");
+    assert_eq!(value["dkgSeal"]["quads"], 1);
+    server.abort();
+}

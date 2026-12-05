@@ -449,6 +449,18 @@ enum Command {
         /// Direct DKG bearer token; bypasses the proxy for local/test access.
         #[arg(long, env = "DKG_BEARER_TOKEN", hide_env_values = true)]
         dkg_token: Option<String>,
+        /// Also recompute the DKG V10 root and verify the author attestation.
+        #[arg(long)]
+        verify_seal: bool,
+        /// Compact DKG author signature r; skips the `_meta` fetch.
+        #[arg(long, requires = "verify_seal")]
+        author_r: Option<String>,
+        /// Compact DKG author signature vs; skips the `_meta` fetch.
+        #[arg(long, requires = "verify_seal")]
+        author_vs: Option<String>,
+        /// Optional private subtree root (32-byte hex), repeatable.
+        #[arg(long, requires = "verify_seal")]
+        private_root: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1710,6 +1722,10 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             timeout_secs,
             proxy_token,
             dkg_token,
+            verify_seal,
+            author_r,
+            author_vs,
+            private_root,
             json,
         } => {
             let bundle: EvidenceBundle = read_json(&bundle)?;
@@ -1779,6 +1795,52 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             }
 
+            let mut dkg_seal_report = None;
+            let mut dkg_seal_valid = true;
+            if verify_seal {
+                let seal = bundle.seal.clone().normalize()?;
+                let (r, vs) = match (author_r, author_vs) {
+                    (Some(r), Some(vs)) => (r, vs),
+                    (None, None) => {
+                        let name = seal
+                            .ka_name
+                            .as_deref()
+                            .ok_or("bundle seal has no kaName; pass --author-r and --author-vs")?;
+                        let author_subject = bundle.seal.author_address.trim().to_string();
+                        runtime.block_on(fetch_author_signature(
+                            &config,
+                            &context_graph,
+                            &author_subject,
+                            name,
+                        ))?
+                    }
+                    _ => return Err("--author-r and --author-vs must be supplied together".into()),
+                };
+                let ka_number = ka_number_from_reserved(&seal.reserved_ka_id)?;
+                let quads = runtime.block_on(fetch_ka_quads(
+                    &config,
+                    &context_graph,
+                    &seal.author_address,
+                    seal.chain_id,
+                    ka_number,
+                ))?;
+                let mut private_roots = Vec::with_capacity(private_root.len());
+                for root in &private_root {
+                    private_roots.push(hex32_bytes(root, "privateRoot")?);
+                }
+                let (valid, dkg_report) =
+                    verify_dkg_inputs(&seal, &quads, &private_roots, &r, &vs)?;
+                dkg_seal_valid = valid;
+                if let Some(dkg_errors) = dkg_report["errors"].as_array() {
+                    for error in dkg_errors {
+                        if let Some(error) = error.as_str() {
+                            errors.push(format!("DKG seal: {error}"));
+                        }
+                    }
+                }
+                dkg_seal_report = Some((dkg_report, quads.len()));
+            }
+
             let policy = VerificationPolicy {
                 require_key_binding: false,
                 ..VerificationPolicy::default()
@@ -1787,7 +1849,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             if !report.is_valid {
                 errors.extend(report.errors.clone());
             }
-            let valid = report.is_valid && binding_matches && errors.is_empty();
+            let valid = report.is_valid && binding_matches && dkg_seal_valid && errors.is_empty();
             if json {
                 println!(
                     "{}",
@@ -1802,6 +1864,11 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                         "revoked": revocation.is_some(),
                         "revokedAt": revoked_at,
                         "revokedBeforeProof": revoked_before_proof,
+                        "dkgSeal": dkg_seal_report.as_ref().map(|(report, quads)| serde_json::json!({
+                            "valid": dkg_seal_valid,
+                            "quads": quads,
+                            "report": report,
+                        })),
                         "errors": errors,
                     }))?
                 );
@@ -1812,6 +1879,21 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!("bindingMatchesBundle: {binding_matches}");
                 println!("bindingKeyId: {}", binding.key_id);
                 println!("revoked: {}", revocation.is_some());
+                if let Some((dkg_report, quads)) = &dkg_seal_report {
+                    println!("dkgSealValid: {dkg_seal_valid}");
+                    println!("dkgMerkleRootValid: {}", dkg_report["merkleRootValid"]);
+                    println!(
+                        "dkgAuthorSignatureValid: {}",
+                        dkg_report["authorSignatureValid"]
+                    );
+                    if let Some(root) = dkg_report["computedMerkleRoot"].as_str() {
+                        println!("dkgComputedMerkleRoot: {root}");
+                    }
+                    if let Some(author) = dkg_report["recoveredAuthor"].as_str() {
+                        println!("dkgRecoveredAuthor: {author}");
+                    }
+                    println!("dkgQuads: {quads}");
+                }
                 if let Some(revoked_at) = &revoked_at {
                     println!("revokedAt: {revoked_at}");
                     println!("revokedBeforeProof: {revoked_before_proof}");
@@ -2439,5 +2521,66 @@ fn load_trust_or_default(path: &Path) -> Result<TrustStore, Box<dyn std::error::
         read_trust_store(path)
     } else {
         Ok(TrustStore::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NODE2_R: &str = "0xcf36405aac1afdc94103fdc56f5707fffb7f2d5fceaf6dfeaf6fb7570bfe85d7";
+    const NODE2_VS: &str = "0x39bf70d20d3bc040ff1c8eae0a8f40c5159a833866f6e0eef69bef5f26c52dbc";
+
+    fn node2_seal() -> DkgSeal {
+        DkgSeal {
+            context_graph_id:
+                "0xEb4abA0eeB4eb377f2b79d80Cc96d179e7441431/rc19-publish-smoke-20260621-1913"
+                    .to_string(),
+            ka_name: Some("pqc-node2-20261205".to_string()),
+            merkle_root: "0x4507f394519b73c047d3690872fff3a6f7756c947c1324a60da03453d044afa4"
+                .to_string(),
+            eip712_digest: "0xa282bb21e89db75d684f8437ca104ffd256bff9f97fd6f08f9370fa2972524fc"
+                .to_string(),
+            author_address: "0x54921FBEEAae7256acA1Abcd6777ec5aFDC37Ee4".to_string(),
+            reserved_ka_id:
+                "38252458053693477435263924017278401122976754230639063217601192479505260740608"
+                    .to_string(),
+            scheme_version: 1,
+            chain_id: 84532,
+            kav10_address: "0x835F921A0fC8D6365C34A0bB9b37D10C98C1B8c3".to_string(),
+        }
+    }
+
+    fn node2_quads() -> Vec<DkgQuadTerms> {
+        vec![DkgQuadTerms {
+            subject: "<urn:pqc:node2:20261205:1>".to_string(),
+            predicate: "<http://schema.org/name>".to_string(),
+            object: "\"PQC node2 multi-node asset\"".to_string(),
+        }]
+    }
+
+    #[test]
+    fn dkg_verify_inputs_accepts_live_node2_vector() {
+        let (valid, report) =
+            verify_dkg_inputs(&node2_seal(), &node2_quads(), &[], NODE2_R, NODE2_VS).unwrap();
+        assert!(valid, "{report}");
+        assert_eq!(
+            report["computedMerkleRoot"],
+            "0x4507f394519b73c047d3690872fff3a6f7756c947c1324a60da03453d044afa4"
+        );
+        assert_eq!(
+            report["recoveredAuthor"],
+            "0x54921fbeeaae7256aca1abcd6777ec5afdc37ee4"
+        );
+    }
+
+    #[test]
+    fn dkg_verify_inputs_rejects_a_tampered_quad() {
+        let mut quads = node2_quads();
+        quads[0].object = "\"tampered\"".to_string();
+        let (valid, report) =
+            verify_dkg_inputs(&node2_seal(), &quads, &[], NODE2_R, NODE2_VS).unwrap();
+        assert!(!valid, "{report}");
+        assert_eq!(report["merkleRootValid"], false);
     }
 }

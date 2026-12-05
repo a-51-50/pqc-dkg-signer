@@ -190,9 +190,19 @@ cargo run -- bundle-verify-online --bundle .\bundle.json `
   --context-graph "cg:evidence" --proxy http://127.0.0.1:8900
 ```
 
-This looks up the binding in the context graph's shared-memory layer. It does
-not yet recompute the DKG Merkle root or verify the on-chain EIP-712 attestation;
-that independent DKG verifier is a separate step.
+This looks up the binding in the context graph's shared-memory layer. Add
+`--verify-seal` to recompute the DKG V10 root and verify the author attestation
+in the same run:
+
+```powershell
+cargo run -- bundle-verify-online --bundle .\bundle.json `
+  --context-graph "cg:evidence" --proxy http://127.0.0.1:8900 `
+  --verify-seal --author-r 0x<r> --author-vs 0x<vs>
+```
+
+`--author-r/--author-vs` skip the `_meta` fetch when the node is a replica;
+`--private-root` is repeatable. The on-chain root/owner check remains a separate
+command.
 
 The live SWM path was exercised against a local DKG V10 node: an 8-quad binding
 KA and a 6-quad revocation KA were published, fetched back by key ID, verified,

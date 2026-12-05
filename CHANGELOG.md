@@ -2,6 +2,17 @@
 
 All notable changes to `pqc-dkg-signer` are recorded here.
 
+## [0.1.4] - 2026-12-06
+
+### Added
+
+- `bundle-verify-online --verify-seal` now recomputes the DKG V10 Merkle root
+  and verifies the EIP-712 author attestation in the same run. Use
+  `--author-r/--author-vs` on a replica without the publisher `_meta` seal;
+  `--private-root` is repeatable.
+- A CLI integration test drives the real binary against a mock DKG binding,
+  revocation and quad endpoint (87 default / 90 SLH-DSA tests).
+
 ## [0.1.3] - 2026-12-05
 
 ### Security
