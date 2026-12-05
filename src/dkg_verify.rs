@@ -150,7 +150,7 @@ impl DkgAuthorAttestation {
         signature_bytes[32..].copy_from_slice(&vs);
         let signature = EcdsaSignature::from_slice(&signature_bytes)
             .map_err(|error| SignerError::InvalidDkgProof(format!("author signature: {error}")))?;
-        if signature.normalize_s().is_some() {
+        if signature.normalize_s() != signature {
             return Err(SignerError::InvalidDkgProof(
                 "author signature has a non-canonical high S value".to_string(),
             ));
@@ -418,7 +418,7 @@ mod tests {
         let attestation = live_attestation();
         let digest = attestation.eip712_digest_bytes().unwrap();
         let key = SigningKey::from_slice(&hex::decode(TEST_KEY).unwrap()).unwrap();
-        let (signature, recovery_id) = key.sign_prehash_recoverable(&digest).unwrap();
+        let (signature, recovery_id) = key.sign_prehash_recoverable(&digest);
         let r = signature.r().to_bytes();
         let mut vs = signature.s().to_bytes();
         if recovery_id.to_byte() & 1 == 1 {
@@ -440,6 +440,26 @@ mod tests {
                 &format!("0x{}", hex::encode(wrong))
             )
             .is_err());
+    }
+
+    #[test]
+    fn rejects_high_s_author_signature() {
+        let attestation = live_attestation();
+        let mut r = [0u8; 32];
+        r[31] = 1;
+        // 2^255 - 1: above n/2, below n, and its top bit is clear so the
+        // EIP-2098 parity bit does not mask it.
+        let mut s_high = [0xffu8; 32];
+        s_high[0] = 0x7f;
+        let high = EcdsaSignature::from_scalars(r, s_high).unwrap();
+        let error = attestation
+            .recover_compact_signer(
+                &format!("0x{}", hex::encode(high.r().to_bytes())),
+                &format!("0x{}", hex::encode(high.s().to_bytes())),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("high S"), "{error}");
     }
 
     #[test]

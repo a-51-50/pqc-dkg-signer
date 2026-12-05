@@ -801,7 +801,7 @@ fn binding_seal() -> DkgSeal {
 fn wallet_sign(digest: &[u8; 32]) -> String {
     use k256::ecdsa::SigningKey;
     let key = SigningKey::from_slice(&hex::decode(TEST_SECP256K1_KEY).unwrap()).unwrap();
-    let (signature, recovery_id) = key.sign_prehash_recoverable(digest).unwrap();
+    let (signature, recovery_id) = key.sign_prehash_recoverable(digest);
     let mut bytes = signature.to_bytes().to_vec();
     bytes.push(recovery_id.to_byte());
     format!("0x{}", hex::encode(bytes))

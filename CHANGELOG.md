@@ -2,6 +2,23 @@
 
 All notable changes to `pqc-dkg-signer` are recorded here.
 
+## [0.1.3] - 2026-12-05
+
+### Security
+
+- Upgraded `k256` 0.13 to 0.14, replacing `crypto-bigint` 0.5.5 with 0.7.11
+  (RUSTSEC-2026-0387, timing variability in constant-time operations).
+- Disabled the `pqcrypto-mldsa` AVX2/NEON dev features
+  (RUSTSEC-2026-0586 applies to the AVX2 verifier). The crate is test-only;
+  production signing/verification uses `fips204` and optional `slh-dsa`.
+- Added `.cargo/audit.toml` documenting the dev-only audit ignore. `cargo audit`
+  now exits clean apart from unmaintained-crate warnings.
+
+### Tests
+
+- Added deterministic high-S rejection tests for wallet and compact author
+  signatures after the `k256` API change (84 default / 87 SLH-DSA tests).
+
 ## [0.1.2] - 2026-12-05
 
 ### Added

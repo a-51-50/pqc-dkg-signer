@@ -684,7 +684,7 @@ pub fn verify_wallet_signature(
     };
     let signature = EcdsaSignature::from_slice(&bytes[..64])
         .map_err(|error| SignerError::InvalidBinding(format!("signature: {error}")))?;
-    if signature.normalize_s().is_some() {
+    if signature.normalize_s() != signature {
         return Err(SignerError::InvalidBinding(
             "signature has a non-canonical high S value".to_string(),
         ));
@@ -703,7 +703,7 @@ pub fn verify_wallet_signature(
 }
 
 pub fn address_from_verifying_key(key: &VerifyingKey) -> Result<String> {
-    let point = key.to_encoded_point(false);
+    let point = key.to_sec1_point(false);
     let bytes = point.as_bytes();
     if bytes.len() != 65 || bytes[0] != 0x04 {
         return Err(SignerError::InvalidBinding(
@@ -854,7 +854,7 @@ mod tests {
 
     fn wallet_sign(digest: &[u8; 32]) -> String {
         let key = SigningKey::from_slice(&hex::decode(TEST_SECP256K1_KEY).unwrap()).unwrap();
-        let (signature, recovery_id) = key.sign_prehash_recoverable(digest).unwrap();
+        let (signature, recovery_id) = key.sign_prehash_recoverable(digest);
         let mut bytes = signature.to_bytes().to_vec();
         bytes.push(recovery_id.to_byte());
         format!("0x{}", hex::encode(bytes))
@@ -901,6 +901,24 @@ mod tests {
             trusted.binding_eip712_digest.as_deref(),
             Some(signed.eip712_digest.as_str())
         );
+    }
+
+    #[test]
+    fn binding_rejects_high_s_wallet_signature() {
+        let binding = test_binding();
+        let digest = binding.eip712_digest_bytes().unwrap();
+        let key = SigningKey::from_slice(&hex::decode(TEST_SECP256K1_KEY).unwrap()).unwrap();
+        let (signature, recovery_id) = key.sign_prehash_recoverable(&digest);
+        let low = signature.normalize_s();
+        let s_high = -*low.s();
+        let high = EcdsaSignature::from_scalars(low.r().to_bytes(), s_high.to_bytes()).unwrap();
+        let mut bytes = high.to_bytes().to_vec();
+        bytes.push(recovery_id.to_byte());
+        let error = binding
+            .with_signature(&format!("0x{}", hex::encode(bytes)))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("high S"), "{error}");
     }
 
     #[test]
