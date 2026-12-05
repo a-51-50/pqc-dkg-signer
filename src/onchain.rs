@@ -38,6 +38,8 @@ impl std::fmt::Debug for OnchainConfig {
 
 const KNOWLEDGE_ASSET_CREATED: &str =
     "KnowledgeAssetCreated(uint256,address,string,bytes32,uint88,uint40,uint40,uint96,bool)";
+const MAX_LOG_RANGE: u64 = 200;
+const MAX_LOG_CHUNKS: u64 = 1_000;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,10 +99,7 @@ pub async fn verify_onchain(
     }
 
     crate::http_client::install_default_provider();
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout)
-        .build()
-        .map_err(|error| SignerError::Onchain(format!("HTTP client: {error}")))?;
+    let client = crate::http_client::build_public_https_client(config.timeout)?;
 
     let mut errors = Vec::new();
     let remote_chain = rpc_chain_id(&client, config).await?;
@@ -119,7 +118,7 @@ pub async fn verify_onchain(
         &encode_call(GET_MERKLE_ROOTS, &ka_word),
     )
     .await?;
-    let roots = decode_bytes32_array(&roots_data)?;
+    let roots = decode_merkle_roots(&roots_data)?;
     let latest_root = roots.last().map(|root| format!("0x{}", hex::encode(root)));
     let root_ok = latest_root
         .as_deref()
@@ -171,12 +170,8 @@ pub async fn verify_created_event(
     validate_hex32(expected_root, "expectedRoot")?;
     let expected_author = normalize_address(expected_author, "expectedAuthor")?;
     let storage = normalize_address(&config.storage_contract, "storageContract")?;
-    let from_block = normalize_block_number(from_block)?;
     crate::http_client::install_default_provider();
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout)
-        .build()
-        .map_err(|error| SignerError::Onchain(format!("HTTP client: {error}")))?;
+    let client = crate::http_client::build_public_https_client(config.timeout)?;
 
     let ka_word = decimal_word(ka_id)?;
     let author_word = address_word(&expected_author)?;
@@ -184,59 +179,91 @@ pub async fn verify_created_event(
         "0x{}",
         hex::encode(Keccak256::digest(KNOWLEDGE_ASSET_CREATED.as_bytes()))
     );
-    let result = rpc_call(
-        &client,
-        config,
-        "eth_getLogs",
-        json!([{
-            "address": storage,
-            "fromBlock": from_block,
-            "toBlock": "latest",
-            "topics": [
-                topic0,
-                format!("0x{}", hex::encode(ka_word)),
-                format!("0x{}", hex::encode(author_word))
-            ]
-        }]),
-    )
-    .await?;
-    let logs = result
-        .as_array()
-        .ok_or_else(|| SignerError::Onchain("eth_getLogs returned no array".to_string()))?;
     let mut errors = Vec::new();
-    for log in logs {
-        let data = log
-            .get("data")
-            .and_then(Value::as_str)
-            .map(|value| decode_hex(value, "event data"))
-            .transpose()?;
-        let Some(data) = data else {
-            continue;
-        };
-        match decode_created_root(&data) {
-            Ok(root) => {
-                let event_root = format!("0x{}", hex::encode(root));
-                let root_ok = event_root.eq_ignore_ascii_case(expected_root);
-                let report = CreatedEventReport {
-                    found: true,
-                    root_ok,
-                    expected_root: expected_root.to_string(),
-                    event_root: Some(event_root),
-                    transaction_hash: log
-                        .get("transactionHash")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    block_number: log
-                        .get("blockNumber")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    logs_scanned: logs.len(),
-                    errors,
-                };
-                return Ok(report);
-            }
-            Err(error) => errors.push(error.to_string()),
+    let latest = rpc_block_number(&client, config).await?;
+    let mut from = normalize_block_number(from_block)?;
+    let mut from_number = parse_hex_u64(&from, "from-block")?;
+    if from_number > latest {
+        return Ok(CreatedEventReport {
+            found: false,
+            root_ok: false,
+            expected_root: expected_root.to_string(),
+            event_root: None,
+            transaction_hash: None,
+            block_number: None,
+            logs_scanned: 0,
+            errors,
+        });
+    }
+    let mut logs_scanned = 0usize;
+    let mut chunks = 0u64;
+    while from_number <= latest {
+        if chunks >= MAX_LOG_CHUNKS {
+            errors.push(format!(
+                "event scan stopped after {MAX_LOG_CHUNKS} chunks; pass a closer from-block"
+            ));
+            break;
         }
+        let to = (from_number + MAX_LOG_RANGE - 1).min(latest);
+        let result = rpc_call(
+            &client,
+            config,
+            "eth_getLogs",
+            json!([{
+                "address": storage,
+                "fromBlock": from,
+                "toBlock": format!("0x{to:x}"),
+                "topics": [
+                    topic0,
+                    format!("0x{}", hex::encode(ka_word)),
+                    format!("0x{}", hex::encode(author_word))
+                ]
+            }]),
+        )
+        .await?;
+        let logs = result
+            .as_array()
+            .ok_or_else(|| SignerError::Onchain("eth_getLogs returned no array".to_string()))?;
+        logs_scanned += logs.len();
+        for log in logs {
+            let data = log
+                .get("data")
+                .and_then(Value::as_str)
+                .map(|value| decode_hex(value, "event data"))
+                .transpose()?;
+            let Some(data) = data else {
+                continue;
+            };
+            match decode_created_root(&data) {
+                Ok(root) => {
+                    let event_root = format!("0x{}", hex::encode(root));
+                    let root_ok = event_root.eq_ignore_ascii_case(expected_root);
+                    return Ok(CreatedEventReport {
+                        found: true,
+                        root_ok,
+                        expected_root: expected_root.to_string(),
+                        event_root: Some(event_root),
+                        transaction_hash: log
+                            .get("transactionHash")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        block_number: log
+                            .get("blockNumber")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        logs_scanned,
+                        errors,
+                    });
+                }
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+        chunks += 1;
+        if to == latest {
+            break;
+        }
+        from_number = to + 1;
+        from = format!("0x{from_number:x}");
     }
     Ok(CreatedEventReport {
         found: false,
@@ -245,7 +272,7 @@ pub async fn verify_created_event(
         event_root: None,
         transaction_hash: None,
         block_number: None,
-        logs_scanned: logs.len(),
+        logs_scanned,
         errors,
     })
 }
@@ -283,37 +310,16 @@ fn normalize_block_number(value: &str) -> Result<String> {
 }
 
 fn decode_created_root(data: &[u8]) -> Result<[u8; 32]> {
+    // ABI head: [string offset, merkleRoot, byteSize, startEpoch, endEpoch,
+    // tokenAmount, isImmutable]. The root is the second head word, before the
+    // variable-length publishOperationId payload.
     if data.len() < 64 {
         return Err(SignerError::Onchain(
             "KnowledgeAssetCreated data is too short".to_string(),
         ));
     }
-    let string_offset = read_usize(&data[..32], "event string offset")?;
-    if string_offset + 32 > data.len() {
-        return Err(SignerError::Onchain(
-            "KnowledgeAssetCreated string offset is out of bounds".to_string(),
-        ));
-    }
-    let string_len = read_usize(
-        &data[string_offset..string_offset + 32],
-        "event string length",
-    )?;
-    let padded = string_len
-        .checked_add(31)
-        .ok_or_else(|| SignerError::Onchain("event string length overflow".to_string()))?
-        / 32
-        * 32;
-    let root_offset = string_offset
-        .checked_add(32)
-        .and_then(|value| value.checked_add(padded))
-        .ok_or_else(|| SignerError::Onchain("event root offset overflow".to_string()))?;
-    if root_offset + 32 > data.len() {
-        return Err(SignerError::Onchain(
-            "KnowledgeAssetCreated root is out of bounds".to_string(),
-        ));
-    }
     let mut root = [0u8; 32];
-    root.copy_from_slice(&data[root_offset..root_offset + 32]);
+    root.copy_from_slice(&data[32..64]);
     Ok(root)
 }
 
@@ -332,6 +338,14 @@ async fn rpc_chain_id(client: &reqwest::Client, config: &OnchainConfig) -> Resul
         .as_str()
         .ok_or_else(|| SignerError::Onchain("eth_chainId returned a non-string".to_string()))?;
     parse_hex_u64(value, "eth_chainId")
+}
+
+async fn rpc_block_number(client: &reqwest::Client, config: &OnchainConfig) -> Result<u64> {
+    let result = rpc_call(client, config, "eth_blockNumber", json!([])).await?;
+    let value = result
+        .as_str()
+        .ok_or_else(|| SignerError::Onchain("eth_blockNumber returned a non-string".to_string()))?;
+    parse_hex_u64(value, "eth_blockNumber")
 }
 
 async fn call_contract(
@@ -429,7 +443,7 @@ fn read_usize(word: &[u8], field: &str) -> Result<usize> {
         .map_err(|_| SignerError::Onchain(format!("{field} does not fit usize")))
 }
 
-fn decode_bytes32_array(data: &[u8]) -> Result<Vec<[u8; 32]>> {
+fn decode_merkle_roots(data: &[u8]) -> Result<Vec<[u8; 32]>> {
     if data.len() < 64 {
         return Err(SignerError::Onchain(
             "getMerkleRoots return data is too short".to_string(),
@@ -448,8 +462,9 @@ fn decode_bytes32_array(data: &[u8]) -> Result<Vec<[u8; 32]>> {
         ));
     }
     let start = offset + 32;
+    let element_size = 96;
     let end = start
-        .checked_add(count * 32)
+        .checked_add(count * element_size)
         .ok_or_else(|| SignerError::Onchain("array length overflow".to_string()))?;
     if end > data.len() {
         return Err(SignerError::Onchain(
@@ -458,8 +473,9 @@ fn decode_bytes32_array(data: &[u8]) -> Result<Vec<[u8; 32]>> {
     }
     let mut roots = Vec::with_capacity(count);
     for index in 0..count {
+        let base = start + index * element_size;
         let mut root = [0u8; 32];
-        root.copy_from_slice(&data[start + index * 32..start + (index + 1) * 32]);
+        root.copy_from_slice(&data[base + 32..base + 64]);
         roots.push(root);
     }
     Ok(roots)
@@ -513,7 +529,9 @@ mod tests {
                                 let mut out = Vec::new();
                                 out.extend_from_slice(&word(32));
                                 out.extend_from_slice(&word(1));
+                                out.extend_from_slice(&[0u8; 32]);
                                 out.extend_from_slice(&hex::decode(&ROOT[2..]).unwrap());
+                                out.extend_from_slice(&word(1));
                                 json!(format!("0x{}", hex::encode(out)))
                             } else if data.starts_with(&owner_selector) {
                                 let mut out = vec![0u8; 12];
@@ -590,15 +608,15 @@ mod tests {
         let ka_word = format!("0x{}", hex::encode(decimal_word(KA_ID).unwrap()));
         let author_word = format!("0x{}", hex::encode(address_word(OWNER).unwrap()));
         let mut data = Vec::new();
-        data.extend_from_slice(&word(32));
-        data.extend_from_slice(&word(4));
-        let mut operation = [0u8; 32];
-        operation[..4].copy_from_slice(b"op-1");
-        data.extend_from_slice(&operation);
+        data.extend_from_slice(&word(224));
         data.extend_from_slice(&hex::decode(&ROOT[2..]).unwrap());
         for value in [1u64, 2, 3, 4, 1] {
             data.extend_from_slice(&word(value));
         }
+        data.extend_from_slice(&word(4));
+        let mut operation = [0u8; 32];
+        operation[..4].copy_from_slice(b"op-1");
+        data.extend_from_slice(&operation);
         let event_data = format!("0x{}", hex::encode(data));
         let app = Router::new().route(
             "/",
@@ -608,18 +626,18 @@ mod tests {
                 let author_word = author_word.clone();
                 let event_data = event_data.clone();
                 async move {
-                    let logs = if body["method"] == "eth_getLogs" {
-                        json!([{
+                    let result = match body["method"].as_str().unwrap_or_default() {
+                        "eth_blockNumber" => json!("0x20"),
+                        "eth_getLogs" => json!([{
                             "address": STORAGE,
                             "topics": [topic0, ka_word, author_word],
                             "data": event_data,
                             "blockNumber": "0x10",
                             "transactionHash": "0xabc"
-                        }])
-                    } else {
-                        json!([])
+                        }]),
+                        _ => json!([]),
                     };
-                    Json(json!({"jsonrpc": "2.0", "id": 1, "result": logs}))
+                    Json(json!({"jsonrpc": "2.0", "id": 1, "result": result}))
                 }
             }),
         );

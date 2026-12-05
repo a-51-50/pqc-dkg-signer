@@ -929,6 +929,7 @@ async fn fetches_binding_and_revocation_from_dkg_query() {
     let config = pqc_dkg_signer::RemoteConfig {
         base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
         proxy_token: None,
+        dkg_token: None,
         timeout: Duration::from_secs(5),
     };
     let fetched =

@@ -446,6 +446,9 @@ enum Command {
         timeout_secs: u64,
         #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
         proxy_token: Option<String>,
+        /// Direct DKG bearer token; bypasses the proxy for local/test access.
+        #[arg(long, env = "DKG_BEARER_TOKEN", hide_env_values = true)]
+        dkg_token: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -480,6 +483,9 @@ enum Command {
         timeout_secs: u64,
         #[arg(long, env = "DKG_PQC_PROXY_CLIENT_TOKEN", hide_env_values = true)]
         proxy_token: Option<String>,
+        /// Direct DKG bearer token; bypasses the proxy for local/test access.
+        #[arg(long, env = "DKG_BEARER_TOKEN", hide_env_values = true)]
+        dkg_token: Option<String>,
         /// Skip the `_meta` fetch and verify these compact signature parts.
         #[arg(long)]
         author_r: Option<String>,
@@ -1000,7 +1006,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             timeout_secs,
             proxy_token,
         } => {
-            let config = build_remote_config(&proxy, timeout_secs, proxy_token)?;
+            let config = build_remote_config(&proxy, timeout_secs, proxy_token, None)?;
             let binding =
                 new_runtime()?.block_on(fetch_key_binding(&config, &context_graph, &key_id))?;
             let json = binding.to_json_pretty()?;
@@ -1125,7 +1131,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             timeout_secs,
             proxy_token,
         } => {
-            let config = build_remote_config(&proxy, timeout_secs, proxy_token)?;
+            let config = build_remote_config(&proxy, timeout_secs, proxy_token, None)?;
             let revocation = new_runtime()?
                 .block_on(fetch_key_revocation(&config, &context_graph, &key_id))?
                 .ok_or("no signed revocation is published for this key")?;
@@ -1703,10 +1709,11 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             proxy,
             timeout_secs,
             proxy_token,
+            dkg_token,
             json,
         } => {
             let bundle: EvidenceBundle = read_json(&bundle)?;
-            let config = build_remote_config(&proxy, timeout_secs, proxy_token)?;
+            let config = build_remote_config(&proxy, timeout_secs, proxy_token, dkg_token)?;
             let runtime = new_runtime()?;
             let binding = runtime.block_on(fetch_key_binding(
                 &config,
@@ -1931,13 +1938,16 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             proxy,
             timeout_secs,
             proxy_token,
+            dkg_token,
             author_r,
             author_vs,
             private_root,
             json,
         } => {
-            let seal = read_json::<DkgSeal>(&seal)?.normalize()?;
-            let config = build_remote_config(&proxy, timeout_secs, proxy_token)?;
+            let seal_raw: DkgSeal = read_json(&seal)?;
+            let author_subject = seal_raw.author_address.trim().to_string();
+            let seal = seal_raw.normalize()?;
+            let config = build_remote_config(&proxy, timeout_secs, proxy_token, dkg_token)?;
             let runtime = new_runtime()?;
             let (r, vs) = match (author_r, author_vs) {
                 (Some(r), Some(vs)) => (r, vs),
@@ -1949,7 +1959,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     runtime.block_on(fetch_author_signature(
                         &config,
                         &context_graph,
-                        &seal.author_address,
+                        &author_subject,
                         name,
                     ))?
                 }
@@ -2254,6 +2264,7 @@ fn build_remote_config(
     proxy: &str,
     timeout_secs: u64,
     proxy_token: Option<String>,
+    dkg_token: Option<String>,
 ) -> Result<RemoteConfig, Box<dyn std::error::Error>> {
     let base_url = Url::parse(proxy).map_err(|error| format!("invalid proxy URL: {error}"))?;
     if base_url.scheme() != "http" && base_url.scheme() != "https" {
@@ -2271,9 +2282,22 @@ fn build_remote_config(
         }
         _ => None,
     };
+    let dkg_token = match dkg_token {
+        Some(value) if !value.is_empty() => {
+            if value.contains('\r') || value.contains('\n') {
+                return Err("DKG bearer token must not contain CR/LF".into());
+            }
+            Some(Zeroizing::new(value))
+        }
+        _ => None,
+    };
+    if dkg_token.is_some() && proxy_token.is_some() {
+        return Err("use either a proxy token or a direct DKG bearer token".into());
+    }
     Ok(RemoteConfig {
         base_url,
         proxy_token,
+        dkg_token,
         timeout: Duration::from_secs(timeout_secs),
     })
 }

@@ -22,6 +22,8 @@ const SHARED_MEMORY_SUFFIX: &str = "_shared_memory";
 pub struct RemoteConfig {
     pub base_url: Url,
     pub proxy_token: Option<Zeroizing<String>>,
+    /// Bearer token for direct DKG API access (local/test operators).
+    pub dkg_token: Option<Zeroizing<String>>,
     pub timeout: Duration,
 }
 
@@ -33,6 +35,7 @@ impl std::fmt::Debug for RemoteConfig {
                 "proxy_token",
                 &self.proxy_token.as_ref().map(|_| "<redacted>"),
             )
+            .field("dkg_token", &self.dkg_token.as_ref().map(|_| "<redacted>"))
             .field("timeout", &self.timeout)
             .finish()
     }
@@ -142,7 +145,9 @@ async fn query_dkg(
         payload["graphSuffix"] = json!(suffix);
     }
     let mut request = client.post(&url).json(&payload);
-    if let Some(token) = &config.proxy_token {
+    if let Some(token) = &config.dkg_token {
+        request = request.header("authorization", format!("Bearer {}", token.as_str()));
+    } else if let Some(token) = &config.proxy_token {
         request = request.header("x-pqc-proxy-token", token.as_str());
     }
     let response = request
@@ -190,7 +195,9 @@ async fn fetch_assertion_graph(
 async fn http_get_json(config: &RemoteConfig, url: &str) -> Result<Value> {
     let client = crate::http_client::build_proxy_http_client(config.timeout)?;
     let mut request = client.get(url);
-    if let Some(token) = &config.proxy_token {
+    if let Some(token) = &config.dkg_token {
+        request = request.header("authorization", format!("Bearer {}", token.as_str()));
+    } else if let Some(token) = &config.proxy_token {
         request = request.header("x-pqc-proxy-token", token.as_str());
     }
     let response = request
@@ -224,13 +231,7 @@ pub async fn fetch_ka_quads(
     let ual = format!("did:dkg:{chain_id}/{author}/{ka_number}");
     let graph = fetch_assertion_graph(config, context_graph_id, &ual).await?;
     let sparql = format!("SELECT ?s ?p ?o WHERE {{ GRAPH <{graph}> {{ ?s ?p ?o }} }}");
-    let body = query_dkg(
-        config,
-        context_graph_id,
-        &sparql,
-        Some(SHARED_MEMORY_SUFFIX),
-    )
-    .await?;
+    let body = query_dkg(config, context_graph_id, &sparql, None).await?;
     let bindings = extract_bindings(&body)?;
     let mut quads = Vec::with_capacity(bindings.len());
     for row in bindings {
@@ -268,17 +269,25 @@ pub async fn fetch_author_signature(
     author_address: &str,
     ka_name: &str,
 ) -> Result<(String, String)> {
-    let author = crate::types::normalize_address(author_address, "authorAddress")?;
+    crate::types::normalize_address(author_address, "authorAddress")?;
+    // The DKG _meta subject preserves the checksummed author casing; only the
+    // canonical lowercase form is used for UAL/SWM graph names.
     if ka_name.is_empty() || ka_name.len() > 256 {
         return Err(SignerError::Dkg(
             "kaName must be 1..=256 characters".to_string(),
         ));
     }
     let assertion =
-        format!("did:dkg:context-graph:{context_graph_id}/assertion/{author}/{ka_name}");
+        format!("did:dkg:context-graph:{context_graph_id}/assertion/{author_address}/{ka_name}");
     let meta_graph = format!("did:dkg:context-graph:{context_graph_id}/_meta");
     let sparql = format!("SELECT ?p ?o WHERE {{ GRAPH <{meta_graph}> {{ <{assertion}> ?p ?o }} }}");
+    if std::env::var("DKG_DEBUG_META").is_ok() {
+        eprintln!("DKG meta query: {sparql}");
+    }
     let body = query_dkg(config, context_graph_id, &sparql, None).await?;
+    if std::env::var("DKG_DEBUG_META").is_ok() {
+        eprintln!("DKG meta response: {body}");
+    }
     let quads = parse_quads(&body)?;
     let find = |suffix: &str| {
         quads
@@ -533,6 +542,7 @@ mod tests {
         let config = RemoteConfig {
             base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
             proxy_token: None,
+            dkg_token: None,
             timeout: Duration::from_secs(5),
         };
         let quads = fetch_ka_quads(
