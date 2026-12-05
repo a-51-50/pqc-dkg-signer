@@ -235,7 +235,7 @@ sig:    compact (r, vs), vs is EIP-2098 (top bit of s carries parity)
 ```
 
 `dkg-verify-online` resolves the KA's `assertionGraph` from the DKG metadata
-endpoint, fetches the SWM quads, and reads `authorAttestationR/VS` from the
+endpoint, fetches the assertion quads, and reads `authorAttestationR/VS` from the
 `_meta` seal:
 
 ```powershell
@@ -260,6 +260,17 @@ cargo run -- dkg-verify-online --seal .\seal.json `
 ```
 
 `bundle-verify-online` accepts the same `--dkg-token`/`DKG_BEARER_TOKEN`.
+
+A synced replica may hold the anchored VM quads without replicating the
+publisher's `_meta` seal or KA lifecycle metadata. Supply `--author-r/--author-vs`
+from the publisher (or another authoritative source); when the metadata endpoint
+returns no KA record, the verifier derives the V10
+`_verifiable_memory/{author}/{number}` graph from the seal fields. The
+recomputed Merkle root makes that fallback self-verifying.
+
+This was validated across two local DKG V10 nodes: node2 synced both live Base
+Sepolia KAs and independently recomputed root
+`0x0a4a2551...926a1e`, digest `0xf064d0d4...04f094`, and the expected author.
 
 Live validation on a local DKG V10 node: the 8-quad wallet-binding KA
 `pqc-keybinding-live-1` produced finalize root
@@ -684,7 +695,8 @@ ethers v6), binding tamper/author mismatch, signed revocation, DKG binding and
 revocation lookup, V10 Merkle root vectors plus order/duplicate invariance,
 uint256 boundary encoding, AuthorAttestation digest and compact signature
 recovery, SWM quad and `_meta` seal fetch with checksummed author casing,
-direct DKG bearer auth without proxy-token leakage, on-chain root/owner over a
+direct DKG bearer auth without proxy-token leakage, VM assertion-graph fallback
+when a replica has no KA metadata, on-chain root/owner over a
 multi-root `(publisher, root, timestamp)[]` stack, `KnowledgeAssetCreated`
 event replay with 200-block `eth_getLogs` chunking against a mock JSON-RPC
 server, live Base

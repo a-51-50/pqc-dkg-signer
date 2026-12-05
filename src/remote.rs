@@ -172,16 +172,19 @@ async fn fetch_assertion_graph(
     config: &RemoteConfig,
     context_graph_id: &str,
     ual: &str,
-) -> Result<String> {
+) -> Result<Option<String>> {
     let base = config.base_url.as_str().trim_end_matches('/');
     let identifier: String = url::form_urlencoded::byte_serialize(ual.as_bytes()).collect();
     let context_graph: String =
         url::form_urlencoded::byte_serialize(context_graph_id.as_bytes()).collect();
     let url = format!("{base}/api/knowledge-assets/{identifier}?contextGraphId={context_graph}");
-    let body = http_get_json(config, &url).await?;
+    let Some(body) = http_get_json(config, &url, true).await? else {
+        return Ok(None);
+    };
     body.get("assertionGraph")
         .and_then(Value::as_str)
         .map(str::to_string)
+        .map(Some)
         .ok_or_else(|| {
             SignerError::Dkg(format!(
                 "DKG metadata for {ual} has no assertionGraph (state={})",
@@ -192,7 +195,11 @@ async fn fetch_assertion_graph(
         })
 }
 
-async fn http_get_json(config: &RemoteConfig, url: &str) -> Result<Value> {
+async fn http_get_json(
+    config: &RemoteConfig,
+    url: &str,
+    allow_not_found: bool,
+) -> Result<Option<Value>> {
     let client = crate::http_client::build_proxy_http_client(config.timeout)?;
     let mut request = client.get(url);
     if let Some(token) = &config.dkg_token {
@@ -209,17 +216,22 @@ async fn http_get_json(config: &RemoteConfig, url: &str) -> Result<Value> {
         .text()
         .await
         .map_err(|error| SignerError::Dkg(format!("GET {url}: body: {error}")))?;
+    if status.as_u16() == 404 && allow_not_found {
+        return Ok(None);
+    }
     if !status.is_success() {
         let detail = text.chars().take(512).collect::<String>();
         return Err(SignerError::Dkg(format!(
             "GET {url} returned {status}: {detail}"
         )));
     }
-    Ok(serde_json::from_str(&text)?)
+    Ok(Some(serde_json::from_str(&text)?))
 }
 
-/// Fetches every public quad of one published KA from its SWM graph. The graph
-/// is resolved from the DKG metadata (`assertionGraph`).
+/// Fetches every public quad of one published KA from its assertion graph. The
+/// graph is resolved from the DKG metadata (`assertionGraph`); when a replica
+/// has synced the VM data but not that metadata, the V10 `_verifiable_memory`
+/// graph is derived from the seal fields instead.
 pub async fn fetch_ka_quads(
     config: &RemoteConfig,
     context_graph_id: &str,
@@ -229,7 +241,18 @@ pub async fn fetch_ka_quads(
 ) -> Result<Vec<DkgQuadTerms>> {
     let author = crate::types::normalize_address(author_address, "authorAddress")?;
     let ual = format!("did:dkg:{chain_id}/{author}/{ka_number}");
-    let graph = fetch_assertion_graph(config, context_graph_id, &ual).await?;
+    let graph = match fetch_assertion_graph(config, context_graph_id, &ual).await? {
+        Some(graph) => graph,
+        None => {
+            // A replica that synced the anchored VM data but not the KA
+            // lifecycle metadata can still serve the V10 assertion graph; its
+            // name is derived from the seal fields, and the recomputed root
+            // makes the answer self-verifying.
+            format!(
+                "did:dkg:context-graph:{context_graph_id}/_verifiable_memory/{author}/{ka_number}"
+            )
+        }
+    };
     let sparql = format!("SELECT ?s ?p ?o WHERE {{ GRAPH <{graph}> {{ ?s ?p ?o }} }}");
     let body = query_dkg(config, context_graph_id, &sparql, None).await?;
     let bindings = extract_bindings(&body)?;
@@ -660,6 +683,75 @@ mod tests {
             assert_eq!(seen.authorization, None);
             assert_eq!(seen.proxy_token.as_deref(), Some("proxy-token"));
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_vm_graph_when_ka_metadata_is_missing() {
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        let seen = Arc::new(Mutex::new(String::new()));
+        let app = Router::new()
+            .route(
+                "/api/knowledge-assets/{identifier}",
+                get(|| async {
+                    (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({"error": "No knowledge asset in context graph"})),
+                    )
+                }),
+            )
+            .route(
+                "/api/query",
+                post(
+                    |State(seen): State<Arc<Mutex<String>>>, Json(body): Json<Value>| async move {
+                        *seen.lock().unwrap() =
+                            body["sparql"].as_str().unwrap_or_default().to_string();
+                        Json(json!({
+                            "result": {"bindings": [
+                                {"s": {"type": "uri", "value": "urn:a"},
+                                 "p": {"type": "uri", "value": "urn:p"},
+                                 "o": {"type": "literal", "value": "one"}}
+                            ]}
+                        }))
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&seen));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let config = RemoteConfig {
+            base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
+            proxy_token: None,
+            dkg_token: None,
+            timeout: Duration::from_secs(5),
+        };
+        let quads = fetch_ka_quads(
+            &config,
+            "cg",
+            "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+            31337,
+            12,
+        )
+        .await
+        .unwrap();
+        assert_eq!(quads.len(), 1);
+        assert_eq!(quads[0].object, "\"one\"");
+        let sparql = seen.lock().unwrap().clone();
+        assert!(
+            sparql.contains("_verifiable_memory/0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266/12"),
+            "unexpected graph: {sparql}"
+        );
+        assert!(!sparql.contains("_shared_memory"));
         server.abort();
     }
 

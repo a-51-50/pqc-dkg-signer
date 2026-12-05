@@ -2,6 +2,18 @@
 
 All notable changes to `pqc-dkg-signer` are recorded here.
 
+## [Unreleased]
+
+### Added
+
+- Cross-node verification: when a synced replica has the anchored VM quads but
+  no KA lifecycle metadata, `dkg-verify-online` derives the V10
+  `_verifiable_memory/{author}/{number}` graph from the seal fields. The
+  recomputed root makes the fallback self-verifying.
+- Regression tests for multi-root `getMerkleRoots` stacks, 200-block
+  `eth_getLogs` chunking, checksummed `_meta` subjects, direct DKG bearer auth
+  and the VM-graph fallback (82 default / 85 SLH-DSA tests).
+
 ## [0.1.1] - 2026-12-05
 
 ### Fixed
