@@ -2,7 +2,7 @@
 
 All notable changes to `pqc-dkg-signer` are recorded here.
 
-## [Unreleased]
+## [0.1.2] - 2026-12-05
 
 ### Added
 
