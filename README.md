@@ -512,9 +512,10 @@ Key files use Argon2id (64 MiB, 3 iterations, 1 lane) and AES-256-GCM. The heade
 from `DKG_PQC_PASSPHRASE`; it is never printed or logged. On Unix the key file is
 created with mode `0600`; on Windows it inherits the directory ACL, so keep it
 in a user-protected directory. Key files larger than 1 MiB are rejected before
-decryption. The key file is not a hardware-backed key;
-production deployments should use an HSM, DPAPI/CNG or another OS key store
-where available.
+decryption. The key file is not a hardware-backed key; production deployments
+should use an HSM, DPAPI/CNG or another OS key store where available. The only
+unsafe code in the crate is the Windows DPAPI FFI module; the rest remains under
+`#![deny(unsafe_code)]`.
 
 Rotate the passphrase without changing the key or its key ID:
 
@@ -530,6 +531,33 @@ passphrase, a wrong old passphrase, or an existing destination without
 `--force`. It reloads the new file with the new passphrase and checks that the
 key ID is preserved. The old file is left untouched; remove it only after
 verifying the new one.
+
+### Windows DPAPI protection
+
+On Windows, the private key can be protected by the current user's DPAPI instead
+of a passphrase:
+
+```powershell
+# Convert an existing passphrase key to a DPAPI-protected key.
+$env:DKG_PQC_PASSPHRASE = "<current>"
+cargo run -- key-protect --key .\keys\author-2026.bin `
+  --out .\keys\author-2026.dpapi
+
+# Sign without a passphrase; the OS user context unlocks the key.
+cargo run -- sign --seal .\seal.json --key .\keys\author-2026.dpapi `
+  --out .\proof.json
+
+# Export back to a passphrase-encrypted file when moving machines.
+$env:DKG_PQC_NEW_PASSPHRASE = "<new>"
+cargo run -- key-unprotect --key .\keys\author-2026.dpapi `
+  --out .\keys\author-2026-exported.bin
+```
+
+`key-protect` stores an authenticated outer header plus a DPAPI blob; the public
+header remains readable for `key-id`. The inner plaintext repeats the profile and
+public key, so header substitution fails closed. DPAPI is user-scoped at-rest
+protection, not an HSM: any process running as the same user can ask the OS to
+decrypt the blob. Non-Windows builds reject DPAPI commands explicitly.
 
 ## Trust model
 
@@ -635,7 +663,8 @@ intentionally slow.
 The test suite covers happy path, tampered Merkle root/digest/metadata, profile
 tamper, key substitution, wrong author, expiry, revoked key, missing trust store,
 encrypted key round-trip, wrong passphrase, key-file tamper, passphrase rekey
-with key-ID preservation, canonical-byte
+with key-ID preservation, Windows DPAPI protect/unprotect and signing,
+canonical-byte
 stability, trust-store upsert/revoke, evidence-bundle round-trip/tamper,
 wallet-signed EIP-712 bindings (including a digest vector generated with
 ethers v6), binding tamper/author mismatch, signed revocation, DKG binding and

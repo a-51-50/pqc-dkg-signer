@@ -38,11 +38,16 @@ Include:
   environment and is never printed. Files above 1 MiB are rejected before
   decryption. `key-rekey` rotates the passphrase without changing the key ID and
   verifies the new file before returning.
+- On Windows, `key-protect` can replace the passphrase with current-user DPAPI
+  protection; `sign` and `bundle-pack` detect the format and need no passphrase.
+  DPAPI is OS-user-scoped at-rest protection, not an HSM. The DPAPI FFI is the
+  only `unsafe` module; the rest of the crate denies unsafe code.
 
 ## Known limitations
 
 - This is not a FIPS 140-3 validated cryptographic module.
-- The encrypted key file is not an HSM or OS key store.
+- The encrypted key file is not an HSM. Windows DPAPI adds user-scoped at-rest
+  protection, but any process running as the same user can decrypt it.
 - The local trust store is a cache, not the root of trust; import bindings with
   `key-binding-trust` and keep `bindingSha256` pinned.
 - `dkg-verify-online` needs a healthy DKG context-graph read authority. A mock
