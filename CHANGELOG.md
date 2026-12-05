@@ -13,6 +13,11 @@ All notable changes to `pqc-dkg-signer` are recorded here.
 - Regression tests for multi-root `getMerkleRoots` stacks, 200-block
   `eth_getLogs` chunking, checksummed `_meta` subjects, direct DKG bearer auth
   and the VM-graph fallback (82 default / 85 SLH-DSA tests).
+- Live two-node validation on Base Sepolia: a second author/node published a
+  KA, the first node synced it, and cross-node seal verification plus a full
+  PQC bundle, report, signed pack and FreeTSA timestamp all passed.
+- Clarified that the seal's `kav10Address` is the lifecycle EIP-712 contract,
+  not the `DKGKnowledgeAssets` storage contract used for root/owner reads.
 
 ## [0.1.1] - 2026-12-05
 

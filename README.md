@@ -234,6 +234,11 @@ type:   AuthorAttestation(bytes32 merkleRoot, address authorAddress,
 sig:    compact (r, vs), vs is EIP-2098 (top bit of s carries parity)
 ```
 
+The seal's `kav10Address` is the `KnowledgeAssetsLifecycle` (KAv10) contract
+used in the EIP-712 domain, not the `DKGKnowledgeAssets` ERC-721 used for
+`getMerkleRoots`/`ownerOf`. On Base Sepolia testnet these are
+`0x835F921A...B8c3` and `0x2b2e1bcb...6fa0`; mixing them changes the digest.
+
 `dkg-verify-online` resolves the KA's `assertionGraph` from the DKG metadata
 endpoint, fetches the assertion quads, and reads `authorAttestationR/VS` from the
 `_meta` seal:
@@ -271,6 +276,12 @@ recomputed Merkle root makes that fallback self-verifying.
 This was validated across two local DKG V10 nodes: node2 synced both live Base
 Sepolia KAs and independently recomputed root
 `0x0a4a2551...926a1e`, digest `0xf064d0d4...04f094`, and the expected author.
+
+The reverse direction was also validated: node2 published its own KA
+(`did:dkg:base:84532/0x54921f.../0`, tx `0xdb75afeb...`, root
+`0x4507f394...afa4`), node1 synced its VM graph, and node1 verified the seal
+from node2's author signature. Node2's bundle, printable report, signed pack
+and FreeTSA RFC 3161 timestamp passed the same checks as the first author.
 
 Live validation on a local DKG V10 node: the 8-quad wallet-binding KA
 `pqc-keybinding-live-1` produced finalize root
