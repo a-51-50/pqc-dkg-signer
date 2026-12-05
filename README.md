@@ -249,6 +249,18 @@ and chain metadata are healthy. A local mock-chain node can return
 `CONTEXT_GRAPH_READ_AUTHORITY_UNAVAILABLE` after a restart until the context
 graph is re-registered; the offline path remains available.
 
+For a direct local testnet node, bypass the proxy with a bearer token from the
+node's `auth.token` file (the token is never printed):
+
+```powershell
+$env:DKG_BEARER_TOKEN = (Get-Content .\auth.token |
+  Where-Object { $_ -notmatch '^\s*#' -and $_.Trim() } | Select-Object -Last 1)
+cargo run -- dkg-verify-online --seal .\seal.json `
+  --context-graph "<cg>" --proxy http://127.0.0.1:19201
+```
+
+`bundle-verify-online` accepts the same `--dkg-token`/`DKG_BEARER_TOKEN`.
+
 Live validation on a local DKG V10 node: the 8-quad wallet-binding KA
 `pqc-keybinding-live-1` produced finalize root
 `0x572e88143e9b162768fb72d49c06551c2860db3d7cff2d75813a53efe694cdad`.
@@ -259,7 +271,8 @@ the node author `0x328a9eea0369c8f0f6e7a82c3aaa84d22031de4f`.
 ### On-chain cross-check
 
 `dkg-verify-onchain` reads live `DKGKnowledgeAssets` state over EVM JSON-RPC. It
-checks `eth_chainId`, the latest entry of `getMerkleRoots(kaId)`, and the ERC-721
+checks `eth_chainId`, the latest `merkleRoot` in the `(publisher, merkleRoot,
+timestamp)` array returned by `getMerkleRoots(kaId)`, and the ERC-721
 `ownerOf(kaId)`:
 
 ```powershell
@@ -271,20 +284,20 @@ cargo run -- dkg-verify-onchain --seal .\seal.json `
 ```
 
 `kaId` is the packed `reservedKaId` from the seal. `--expected-owner` defaults to
-the seal author. `--check-created-event` replays `KnowledgeAssetCreated` logs via
-`eth_getLogs`, filters by indexed `kaId` + author, decodes the event's string and
-`bytes32 merkleRoot`, and compares that mint root to the seal. `--event-from-block`
-must be a concrete block number (decimal or `0x` hex); use the contract
-deployment block to keep the scan bounded.
+the seal author. `--check-created-event` replays `KnowledgeAssetCreated` logs in
+200-block chunks via `eth_getLogs`, filters by indexed `kaId` + author, decodes
+the event's `bytes32 merkleRoot` from the ABI head, and compares that mint root
+to the seal. `--event-from-block` must be a concrete block number (decimal or
+`0x` hex); use the contract deployment block to keep the scan bounded.
 
-The command is covered by mock JSON-RPC tests (chain id, root stack, owner,
-created-event replay, tampered root/owner) but has not yet been run against a
-funded testnet deployment.
+The command is covered by mock JSON-RPC tests and has been run live against
+Base Sepolia (`DKGKnowledgeAssets` `0x2b2e1bcb...`, chain `84532`): root, owner
+and `KnowledgeAssetCreated` all matched for two published KAs.
 
 Current limits: private subtrees must be supplied with `--private-root`; the
 verifier expects DKG-canonical N-Triples terms (the node's own store output) and
-does not reimplement the full XSD value-space canonicalizer; a full KAv10
-`KnowledgeAssetCreated` event replay is not implemented yet.
+does not reimplement the full XSD value-space canonicalizer. Public RPCs may cap
+`eth_getLogs`; the client chunks at 200 blocks and stops after 1,000 chunks.
 
 ## Companion evidence bundle
 
@@ -671,7 +684,9 @@ ethers v6), binding tamper/author mismatch, signed revocation, DKG binding and
 revocation lookup, V10 Merkle root vectors plus order/duplicate invariance,
 uint256 boundary encoding, AuthorAttestation digest and compact signature
 recovery, SWM quad and `_meta` seal fetch, on-chain root/owner and
-`KnowledgeAssetCreated` event replay against a mock JSON-RPC server, companion
+`KnowledgeAssetCreated` event replay against a mock JSON-RPC server, live Base
+Sepolia mint/root/owner/created-event verification for two KAs, live DKG root
+and EIP-712 author recovery, companion
 DKG quad generation, printable evidence report rendering and HTML escaping,
 portable evidence pack manifests, raw bundle file hashes and timestamp binding,
 pack-wide hash/path verification with tamper rejection, detached PQC manifest
