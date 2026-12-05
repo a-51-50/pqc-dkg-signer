@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 //! DKG-native post-quantum seal attestations.
 //!
 //! The signer deliberately does **not** re-canonicalize arbitrary JSON-LD.
@@ -12,6 +12,7 @@ pub mod binding;
 pub mod bundle;
 pub mod dkg;
 pub mod dkg_verify;
+mod dpapi;
 pub mod error;
 pub mod http_client;
 pub mod keyfile;

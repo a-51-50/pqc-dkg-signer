@@ -288,6 +288,61 @@ fn key_rekey_preserves_key_id_and_rotates_passphrase() {
     .is_err());
 }
 
+#[cfg(windows)]
+#[test]
+fn dpapi_key_roundtrip_sign_and_export() {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("key.bin");
+    let dpapi = dir.path().join("key.dpapi");
+    let exported = dir.path().join("key-exported.bin");
+    KeyFile::save(&source, &keypair, "passphrase").unwrap();
+    assert!(KeyFile::requires_passphrase(&source).unwrap());
+
+    KeyFile::protect_dpapi(&source, &dpapi, "passphrase").unwrap();
+    assert!(KeyFile::is_dpapi(&dpapi).unwrap());
+    assert!(!KeyFile::requires_passphrase(&dpapi).unwrap());
+    let (profile, public_key) = KeyFile::read_public(&dpapi).unwrap();
+    assert_eq!(profile, Profile::MlDsa65);
+    assert_eq!(public_key, keypair.public_key_bytes());
+
+    let loaded = KeyFile::load(&dpapi, "").unwrap();
+    assert_eq!(loaded.key_id(), keypair.key_id());
+    let message = b"dpapi signing test";
+    let signature = loaded.sign(message).unwrap();
+    assert!(PqcKeyPair::verify(
+        Profile::MlDsa65,
+        &keypair.public_key_bytes(),
+        message,
+        &signature
+    )
+    .unwrap());
+
+    let mut tampered = std::fs::read(&dpapi).unwrap();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0x01;
+    let tampered_path = dir.path().join("tampered.dpapi");
+    std::fs::write(&tampered_path, tampered).unwrap();
+    assert!(KeyFile::load(&tampered_path, "").is_err());
+
+    KeyFile::unprotect_dpapi(&dpapi, &exported, "new passphrase").unwrap();
+    assert_eq!(
+        KeyFile::load(&exported, "new passphrase").unwrap().key_id(),
+        keypair.key_id()
+    );
+    assert!(KeyFile::load(&exported, "passphrase").is_err());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn dpapi_is_rejected_off_windows() {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("key.bin");
+    KeyFile::save(&source, &keypair, "passphrase").unwrap();
+    assert!(KeyFile::protect_dpapi(&source, &dir.path().join("key.dpapi"), "passphrase").is_err());
+}
+
 #[test]
 fn key_file_tamper_fails() {
     let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();

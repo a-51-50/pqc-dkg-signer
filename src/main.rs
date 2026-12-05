@@ -64,6 +64,28 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Protect a passphrase key with Windows DPAPI (current user).
+    KeyProtect {
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, env = "DKG_PQC_PASSPHRASE", hide_env_values = true)]
+        passphrase: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Export a DPAPI-protected key back to a passphrase-encrypted file.
+    KeyUnprotect {
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, env = "DKG_PQC_NEW_PASSPHRASE", hide_env_values = true)]
+        new_passphrase: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
     /// Sign a DKG finalize response into a detached PQC seal attestation.
     Sign {
         #[arg(long)]
@@ -656,7 +678,11 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 )
                 .into());
             }
-            let old_passphrase = required_passphrase(passphrase)?;
+            let old_passphrase = if KeyFile::requires_passphrase(&key)? {
+                required_passphrase(passphrase)?
+            } else {
+                passphrase.unwrap_or_default()
+            };
             let new_passphrase = match new_passphrase {
                 Some(value) if !value.is_empty() => value,
                 _ => return Err("new passphrase is required; set DKG_PQC_NEW_PASSPHRASE".into()),
@@ -671,6 +697,57 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             );
             Ok(ExitCode::SUCCESS)
         }
+        Command::KeyProtect {
+            key,
+            out,
+            passphrase,
+            force,
+        } => {
+            if key == out {
+                return Err("--out must differ from --key; protect to a new file".into());
+            }
+            if out.exists() && !force {
+                return Err(format!(
+                    "{} already exists; pass --force to overwrite",
+                    out.display()
+                )
+                .into());
+            }
+            let passphrase = required_passphrase(passphrase)?;
+            let keypair = KeyFile::protect_dpapi(&key, &out, &passphrase)?;
+            println!("profile: {}", keypair.profile().as_str());
+            println!("keyId: {}", keypair.key_id());
+            println!("keyFile: {}", out.display());
+            println!("protection: windows-dpapi");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::KeyUnprotect {
+            key,
+            out,
+            new_passphrase,
+            force,
+        } => {
+            if key == out {
+                return Err("--out must differ from --key; unprotect to a new file".into());
+            }
+            if out.exists() && !force {
+                return Err(format!(
+                    "{} already exists; pass --force to overwrite",
+                    out.display()
+                )
+                .into());
+            }
+            let new_passphrase = match new_passphrase {
+                Some(value) if !value.is_empty() => value,
+                _ => return Err("new passphrase is required; set DKG_PQC_NEW_PASSPHRASE".into()),
+            };
+            let keypair = KeyFile::unprotect_dpapi(&key, &out, &new_passphrase)?;
+            println!("profile: {}", keypair.profile().as_str());
+            println!("keyId: {}", keypair.key_id());
+            println!("keyFile: {}", out.display());
+            println!("protection: passphrase");
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Sign {
             seal,
             key,
@@ -681,9 +758,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             domain,
             passphrase,
         } => {
-            let passphrase = required_passphrase(passphrase)?;
             let seal: DkgSeal = read_json(&seal)?;
-            let keypair = KeyFile::load(&key, &passphrase)?;
+            let keypair = load_signing_key(&key, passphrase)?;
             let options = SignOptions {
                 created,
                 expires,
@@ -1378,10 +1454,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 metadata: meta,
             });
             let signing_key = match key {
-                Some(path) => {
-                    let passphrase = required_passphrase(passphrase)?;
-                    Some(KeyFile::load(&path, &passphrase)?)
-                }
+                Some(path) => Some(load_signing_key(&path, passphrase)?),
                 None => {
                     if passphrase.is_some() {
                         return Err("--passphrase requires --key".into());
@@ -2278,6 +2351,18 @@ fn required_passphrase(value: Option<String>) -> Result<String, Box<dyn std::err
     match value {
         Some(value) if !value.is_empty() => Ok(value),
         _ => Err("passphrase is required; set DKG_PQC_PASSPHRASE".into()),
+    }
+}
+
+fn load_signing_key(
+    path: &Path,
+    passphrase: Option<String>,
+) -> Result<PqcKeyPair, Box<dyn std::error::Error>> {
+    if KeyFile::requires_passphrase(path)? {
+        let passphrase = required_passphrase(passphrase)?;
+        Ok(KeyFile::load(path, &passphrase)?)
+    } else {
+        Ok(KeyFile::load(path, "")?)
     }
 }
 

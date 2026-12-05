@@ -52,6 +52,9 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 tempfile = "3"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
 [features]
 default = ["ml-dsa-65"]
 ml-dsa-65 = []
