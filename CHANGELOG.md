@@ -2,6 +2,26 @@
 
 All notable changes to `pqc-dkg-signer` are recorded here.
 
+## [0.1.5] - 2026-12-07
+
+### Fixed
+
+- `bundle-verify-online --verify-seal` now falls back to a case-insensitive
+  `_meta` subject match, so the default publisher path works even though bundles
+  normalize the author to lowercase while DKG preserves EIP-55 casing.
+- Key-binding `chainId` is stored on the trusted key and must match the seal;
+  a binding signed for another chain no longer authorizes a proof.
+- `dkg-verify-onchain` separates `--expected-author` from `--expected-owner`, so
+  an NFT transfer no longer hides the `KnowledgeAssetCreated` event.
+- `fetch_key_revocation` selects the revocation with the latest `revokedAt`
+  instead of the first one returned by the node.
+- `verify.ps1 -Audit` and the CI audit job check both runtime projects.
+
+### Tests
+
+- CLI test exercises the default `_meta` fetch path; added chain-scope and
+  latest-revocation tests (89 default / 92 SLH-DSA).
+
 ## [0.1.4] - 2026-12-06
 
 ### Added
