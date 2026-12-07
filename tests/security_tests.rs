@@ -53,6 +53,7 @@ fn trust_for(keypair: &PqcKeyPair, author: &str) -> TrustStore {
             label: Some("test key".to_string()),
             binding_sha256: None,
             binding_eip712_digest: None,
+            chain_id: None,
             revoked_at: None,
             revocation_sha256: None,
         }],
@@ -953,6 +954,66 @@ async fn fetches_binding_and_revocation_from_dkg_query() {
     server.abort();
 }
 
+#[tokio::test]
+async fn fetch_key_revocation_selects_the_latest() {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let seal = binding_seal();
+    let binding = test_binding(&keypair, &seal);
+
+    let mut older = PqcKeyRevocation::new(
+        TEST_AUTHOR,
+        &binding.key_id,
+        "2027-01-01T00:00:00Z".to_string(),
+        Some("older".to_string()),
+        seal.chain_id,
+    )
+    .unwrap();
+    older.signature = wallet_sign(&older.eip712_digest_bytes().unwrap());
+    let mut newer = PqcKeyRevocation::new(
+        TEST_AUTHOR,
+        &binding.key_id,
+        "2028-01-01T00:00:00Z".to_string(),
+        Some("newer".to_string()),
+        seal.chain_id,
+    )
+    .unwrap();
+    newer.signature = wallet_sign(&newer.eip712_digest_bytes().unwrap());
+
+    let older_literal = serde_json::to_string(&serde_json::to_string(&older).unwrap()).unwrap();
+    let newer_literal = serde_json::to_string(&serde_json::to_string(&newer).unwrap()).unwrap();
+    let app = Router::new().route(
+        "/api/query",
+        post(move |Json(_body): Json<Value>| {
+            let older = older_literal.clone();
+            let newer = newer_literal.clone();
+            async move {
+                Json(json!({"result": {"bindings": [
+                    {"p": "http://dkg.io/ontology/pqcKeyRevocation", "o": older},
+                    {"p": "http://dkg.io/ontology/pqcKeyRevocation", "o": newer}
+                ]}}))
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let config = pqc_dkg_signer::RemoteConfig {
+        base_url: url::Url::parse(&format!("http://{addr}")).unwrap(),
+        proxy_token: None,
+        dkg_token: None,
+        timeout: Duration::from_secs(5),
+    };
+    let fetched =
+        pqc_dkg_signer::fetch_key_revocation(&config, &seal.context_graph_id, &binding.key_id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(fetched.revoked_at, "2028-01-01T00:00:00Z");
+    server.abort();
+}
+
 #[test]
 fn bundle_embeds_and_verifies_wallet_signed_key_binding() {
     let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
@@ -1000,6 +1061,26 @@ fn bundle_embeds_and_verifies_wallet_signed_key_binding() {
         .errors
         .iter()
         .any(|error| error.contains("key binding hash")));
+}
+
+#[test]
+fn binding_chain_id_must_match_the_seal() {
+    let keypair = PqcKeyPair::generate(Profile::MlDsa65).unwrap();
+    let seal = binding_seal();
+    let proof = sign_seal(&seal, &keypair, &options()).unwrap();
+    let mut other_chain_seal = seal.clone();
+    other_chain_seal.chain_id = 1;
+    let binding = test_binding(&keypair, &other_chain_seal);
+    let mut trust = trust_for(&keypair, &seal.author_address);
+    trust.keys[0].chain_id = Some(binding.chain_id);
+
+    let report = verify_attestation(&proof, &seal, &VerificationPolicy::default(), Some(&trust));
+    assert!(!report.is_valid);
+    assert!(
+        report.errors.iter().any(|error| error.contains("chainId")),
+        "{:?}",
+        report.errors
+    );
 }
 
 #[test]
@@ -1295,6 +1376,14 @@ async fn bundle_verify_online_recomputes_the_dkg_seal() {
     let proof = sign_seal(&seal, &keypair, &options()).unwrap();
     let binding = test_binding(&keypair, &seal);
     let binding_literal = serde_json::to_string(&serde_json::to_string(&binding).unwrap()).unwrap();
+    let r_literal = format!(
+        "\"{}\"^^<http://www.w3.org/2001/XMLSchema#hexBinary>",
+        author_r.trim_start_matches("0x")
+    );
+    let vs_literal = format!(
+        "\"{}\"^^<http://www.w3.org/2001/XMLSchema#hexBinary>",
+        author_vs.trim_start_matches("0x")
+    );
     let bundle = EvidenceBundle::new(seal.clone(), proof, None, None, None)
         .unwrap()
         .with_key_binding(binding)
@@ -1318,8 +1407,19 @@ async fn bundle_verify_online_recomputes_the_dkg_seal() {
             post(move |Json(body): Json<Value>| {
                 let sparql = body["sparql"].as_str().unwrap_or_default().to_string();
                 let binding_literal = binding_literal.clone();
+                let r_literal = r_literal.clone();
+                let vs_literal = vs_literal.clone();
                 async move {
-                    if sparql.contains("keyrevocation") {
+                    if sparql.contains("LCASE") {
+                        Json(json!({"result": {"bindings": [
+                            {"p": "http://dkg.io/ontology/authorAttestationR", "o": r_literal},
+                            {"p": "http://dkg.io/ontology/authorAttestationVS", "o": vs_literal}
+                        ]}}))
+                    } else if sparql.contains("/_meta") {
+                        // Exact lowercase subject is intentionally absent; the
+                        // verifier must fall back to the case-insensitive query.
+                        Json(json!({"result": {"bindings": []}}))
+                    } else if sparql.contains("keyrevocation") {
                         Json(json!({"result": {"bindings": []}}))
                     } else if sparql.contains("keybinding") {
                         Json(json!({"result": {"bindings": [
@@ -1356,10 +1456,6 @@ async fn bundle_verify_online_recomputes_the_dkg_seal() {
         .arg("cg:evidence")
         .arg("--proxy")
         .arg(format!("http://{addr}"))
-        .arg("--author-r")
-        .arg(&author_r)
-        .arg("--author-vs")
-        .arg(&author_vs)
         .arg("--verify-seal")
         .arg("--json")
         .output()

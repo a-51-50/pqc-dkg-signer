@@ -40,3 +40,15 @@ jobs:
         with:
           key: slh-dsa
       - run: cargo test --locked --features slh-dsa-128s
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: audit
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit --file Cargo.lock

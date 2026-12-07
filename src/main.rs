@@ -520,6 +520,10 @@ enum Command {
         /// Expected NFT owner. Defaults to the seal author.
         #[arg(long)]
         expected_owner: Option<String>,
+        /// Expected event author. Defaults to the seal author; owner may differ
+        /// after an NFT transfer.
+        #[arg(long)]
+        expected_author: Option<String>,
         /// Replay KnowledgeAssetCreated logs for the packed kaId.
         #[arg(long)]
         check_created_event: bool,
@@ -879,6 +883,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 label,
                 binding_sha256: None,
                 binding_eip712_digest: None,
+                chain_id: None,
                 revoked_at: None,
                 revocation_sha256: None,
             };
@@ -2090,6 +2095,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             rpc_url,
             storage_contract,
             expected_owner,
+            expected_author,
             check_created_event,
             event_from_block,
             timeout_secs,
@@ -2105,6 +2111,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 return Err("timeout_secs must be between 1 and 600".into());
             }
             let expected_owner = expected_owner.unwrap_or_else(|| seal.author_address.clone());
+            let expected_author = expected_author.unwrap_or_else(|| seal.author_address.clone());
             let config = OnchainConfig {
                 rpc_url,
                 storage_contract,
@@ -2123,7 +2130,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     &config,
                     &seal.reserved_ka_id,
                     &seal.merkle_root,
-                    &expected_owner,
+                    &expected_author,
                     &event_from_block,
                 ))?)
             } else {
@@ -2142,6 +2149,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                             "valid": valid,
                             "onchain": report,
                             "createdEvent": event,
+                            "expectedAuthor": expected_author,
                         }))?
                     );
                 } else {
@@ -2158,6 +2166,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
                 println!("rootsCount: {}", report.roots_count);
                 println!("expectedOwner: {}", report.expected_owner);
+                println!("expectedAuthor: {expected_author}");
                 if let Some(owner) = &report.owner {
                     println!("owner: {owner}");
                 }

@@ -441,6 +441,9 @@ pub struct TrustedKey {
     /// EIP-712 digest covered by the author wallet's binding signature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding_eip712_digest: Option<String>,
+    /// Chain ID covered by the wallet-signed binding, when imported from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_id: Option<u64>,
     /// When a signed revocation took effect. Absent on a local-only revoke.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<String>,

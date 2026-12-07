@@ -330,6 +330,12 @@ pub fn verify_attestation(
                         binding_ok = false;
                         report.error("trusted key profile does not match the attestation");
                     }
+                    if let Some(binding_chain_id) = trusted_key.chain_id {
+                        if binding_chain_id != expected_seal.chain_id {
+                            binding_ok = false;
+                            report.error("trusted key binding chainId does not match the seal");
+                        }
+                    }
                     match types::decode_b64(&trusted_key.public_key, "trustedKey.publicKey") {
                         Ok(trusted_public_key) if trusted_public_key == public_key => {}
                         Ok(_) => {

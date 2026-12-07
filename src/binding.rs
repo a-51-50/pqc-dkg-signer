@@ -335,6 +335,7 @@ impl PqcKeyBinding {
             label,
             binding_sha256: Some(self.binding_hash()?),
             binding_eip712_digest: Some(self.eip712_digest.clone()),
+            chain_id: Some(self.chain_id),
             revoked_at: None,
             revocation_sha256: None,
         })

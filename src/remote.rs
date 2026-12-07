@@ -92,22 +92,30 @@ pub async fn fetch_key_revocation(
     )
     .await?;
     let predicate = format!("{DKG_NS}pqcKeyRevocation");
-    let Some(literal) = quads
-        .iter()
-        .find(|(predicate_iri, _)| predicate_iri == &predicate)
-        .map(|(_, object)| literal_value(object))
-        .transpose()?
-    else {
-        return Ok(None);
-    };
-    let revocation: PqcKeyRevocation = serde_json::from_str(&literal)?;
-    revocation.validate_signed()?;
-    if !revocation.key_id.eq_ignore_ascii_case(key_id) {
-        return Err(SignerError::Dkg(
-            "DKG returned a revocation for a different keyId".to_string(),
-        ));
+    let mut revocations = Vec::new();
+    for (predicate_iri, object) in &quads {
+        if predicate_iri != &predicate {
+            continue;
+        }
+        let literal = literal_value(object)?;
+        let revocation: PqcKeyRevocation = serde_json::from_str(&literal)?;
+        revocation.validate_signed()?;
+        if !revocation.key_id.eq_ignore_ascii_case(key_id) {
+            return Err(SignerError::Dkg(
+                "DKG returned a revocation for a different keyId".to_string(),
+            ));
+        }
+        revocations.push(revocation);
     }
-    Ok(Some(revocation))
+    if revocations.is_empty() {
+        return Ok(None);
+    }
+    let mut by_time = Vec::with_capacity(revocations.len());
+    for revocation in revocations {
+        by_time.push((revocation.revoked_at_time()?, revocation));
+    }
+    by_time.sort_by_key(|(revoked_at, _)| *revoked_at);
+    Ok(by_time.pop().map(|(_, revocation)| revocation))
 }
 
 async fn query_quads(
@@ -305,7 +313,20 @@ pub async fn fetch_author_signature(
     let meta_graph = format!("did:dkg:context-graph:{context_graph_id}/_meta");
     let sparql = format!("SELECT ?p ?o WHERE {{ GRAPH <{meta_graph}> {{ <{assertion}> ?p ?o }} }}");
     let body = query_dkg(config, context_graph_id, &sparql, None).await?;
-    let quads = parse_quads(&body)?;
+    let mut quads = parse_quads(&body)?;
+    if quads.is_empty() {
+        // Bundles normalize the author to lowercase, while DKG `_meta`
+        // subjects preserve EIP-55 checksum casing. Retry with a
+        // case-insensitive subject match so the default publisher path works.
+        let lower_assertion = assertion.to_lowercase();
+        let escaped = lower_assertion.replace('\\', "\\\\").replace('"', "\\\"");
+        let fallback = format!(
+            "SELECT ?p ?o WHERE {{ GRAPH <{meta_graph}> {{ ?s ?p ?o . \
+             FILTER(LCASE(STR(?s)) = \"{escaped}\") }} }}"
+        );
+        let body = query_dkg(config, context_graph_id, &fallback, None).await?;
+        quads = parse_quads(&body)?;
+    }
     let find = |suffix: &str| {
         quads
             .iter()
