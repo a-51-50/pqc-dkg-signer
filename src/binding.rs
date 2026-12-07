@@ -835,6 +835,7 @@ mod tests {
     use k256::ecdsa::SigningKey;
 
     const TEST_AUTHOR: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+    // Public Anvil/Hardhat test key; never use for real funds.
     const TEST_SECP256K1_KEY: &str =
         "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 

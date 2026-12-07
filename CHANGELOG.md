@@ -2,6 +2,19 @@
 
 All notable changes to `pqc-dkg-signer` are recorded here.
 
+## [0.1.6] - 2026-12-07
+
+### Security
+
+- Validate context-graph, KA-name and assertion-graph IRIs before SPARQL
+  interpolation.
+- Use checked addition when decoding the ABI array offset.
+- Label the public test key and replace the placeholder repository metadata.
+
+### Tests
+
+- Added unsafe-IRI rejection coverage (90 default / 93 SLH-DSA tests).
+
 ## [0.1.5] - 2026-12-07
 
 ### Fixed

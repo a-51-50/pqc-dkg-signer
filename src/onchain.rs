@@ -450,12 +450,15 @@ fn decode_merkle_roots(data: &[u8]) -> Result<Vec<[u8; 32]>> {
         ));
     }
     let offset = read_usize(&data[..32], "array offset")?;
-    if offset + 32 > data.len() {
+    let offset_end = offset
+        .checked_add(32)
+        .ok_or_else(|| SignerError::Onchain("getMerkleRoots array offset overflow".to_string()))?;
+    if offset_end > data.len() {
         return Err(SignerError::Onchain(
             "getMerkleRoots array offset is out of bounds".to_string(),
         ));
     }
-    let count = read_usize(&data[offset..offset + 32], "array length")?;
+    let count = read_usize(&data[offset..offset_end], "array length")?;
     if count > 10_000 {
         return Err(SignerError::Onchain(
             "getMerkleRoots array is unreasonably large".to_string(),

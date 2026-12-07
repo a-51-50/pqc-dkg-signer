@@ -357,6 +357,7 @@ mod tests {
     use k256::ecdsa::SigningKey;
 
     const TEST_AUTHOR: &str = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
+    // Public Anvil/Hardhat test key; never use for real funds.
     const TEST_KEY: &str = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
     const LIVE_ROOT: &str = "0x4fef7e9d8ba3d59532b9db2c90d33558159503e37b147e91eb951388e93502f2";
     const LIVE_RESERVED_KA_ID: &str =

@@ -127,6 +127,24 @@ async fn query_quads(
     parse_quads(&body)
 }
 
+fn validate_iri_fragment(value: &str, field: &str) -> Result<()> {
+    if value.is_empty()
+        || value.chars().any(|character| {
+            character.is_control()
+                || character.is_whitespace()
+                || matches!(
+                    character,
+                    '<' | '>' | '"' | '{' | '}' | '\\' | '|' | '^' | '`'
+                )
+        })
+    {
+        return Err(SignerError::Dkg(format!(
+            "{field} contains unsafe IRI characters"
+        )));
+    }
+    Ok(())
+}
+
 async fn query_dkg(
     config: &RemoteConfig,
     context_graph_id: &str,
@@ -139,6 +157,7 @@ async fn query_dkg(
             "contextGraphId must be 1..=512 characters".to_string(),
         ));
     }
+    validate_iri_fragment(context_graph_id, "contextGraphId")?;
     if sparql.len() > 64 * 1024 {
         return Err(SignerError::Dkg("SPARQL query is too large".to_string()));
     }
@@ -261,6 +280,7 @@ pub async fn fetch_ka_quads(
             )
         }
     };
+    validate_iri_fragment(&graph, "assertionGraph")?;
     let sparql = format!("SELECT ?s ?p ?o WHERE {{ GRAPH <{graph}> {{ ?s ?p ?o }} }}");
     let body = query_dkg(config, context_graph_id, &sparql, None).await?;
     let bindings = extract_bindings(&body)?;
@@ -308,6 +328,7 @@ pub async fn fetch_author_signature(
             "kaName must be 1..=256 characters".to_string(),
         ));
     }
+    validate_iri_fragment(ka_name, "kaName")?;
     let assertion =
         format!("did:dkg:context-graph:{context_graph_id}/assertion/{author_address}/{ka_name}");
     let meta_graph = format!("did:dkg:context-graph:{context_graph_id}/_meta");
@@ -774,6 +795,14 @@ mod tests {
         );
         assert!(!sparql.contains("_shared_memory"));
         server.abort();
+    }
+
+    #[test]
+    fn rejects_unsafe_iri_fragments() {
+        assert!(validate_iri_fragment("cg:evidence", "cg").is_ok());
+        assert!(validate_iri_fragment("cg:bad> .", "cg").is_err());
+        assert!(validate_iri_fragment("ka\"name", "ka").is_err());
+        assert!(validate_iri_fragment("ka name", "ka").is_err());
     }
 
     #[test]
