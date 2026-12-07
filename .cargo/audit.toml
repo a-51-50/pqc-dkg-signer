@@ -4,4 +4,7 @@ ignore = [
     # backends are disabled in Cargo.toml (default-features = false); production
     # signing and verification use fips204 and the optional slh-dsa crate.
     "RUSTSEC-2026-0586",
+    # Dev-only cross-implementation test dependency; sign_ctx is not used with
+    # contexts > 255 bytes and production signing uses fips204 (no fixed upgrade).
+    "RUSTSEC-2026-0657",
 ]
